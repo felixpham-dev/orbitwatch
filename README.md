@@ -2,6 +2,8 @@
 
 **Every active satellite, live in 3D — free in a browser tab.**
 
+**Live:** https://orbitwatch-cjk.pages.dev
+
 Orbitwatch propagates the whole active satellite catalog (≈17,000 objects, SGP4) on a Three.js globe. Scrub time forward and backward, filter the swarm, click any object to trace its orbit and ground track, and see which satellites are above your horizon right now plus the next passes over your location.
 
 No backend, no database, no API keys. It is a static site that runs entirely in the browser and fits comfortably on Cloudflare Pages' free tier.
