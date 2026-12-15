@@ -1,0 +1,64 @@
+export const DEG = Math.PI / 180;
+export const EARTH_RADIUS_KM = 6371;
+export const EARTH_EQ_RADIUS_KM = 6378.137;
+export const MU_KM3_S2 = 398600.4418;
+
+/** ECI kilometres -> scene units (Earth radius = 1). ECI z (north) becomes +Y. */
+export function eciToScene(x: number, y: number, z: number): [number, number, number] {
+  const s = 1 / EARTH_RADIUS_KM;
+  return [x * s, z * s, -y * s];
+}
+
+/**
+ * Geodetic lat/lon (deg) -> Earth-mesh-local coords on a sphere of `radius` Earth radii.
+ * Matches three.js SphereGeometry equirectangular UVs once earthGroup.rotation.y = GMST.
+ */
+export function latLonToEarthLocal(latDeg: number, lonDeg: number, radius = 1): [number, number, number] {
+  const lat = latDeg * DEG;
+  const lon = lonDeg * DEG;
+  const c = Math.cos(lat);
+  return [c * Math.cos(lon) * radius, Math.sin(lat) * radius, -c * Math.sin(lon) * radius];
+}
+
+export function sunEciDirection(rtasc: number, decl: number): [number, number, number] {
+  const cd = Math.cos(decl);
+  return [cd * Math.cos(rtasc), cd * Math.sin(rtasc), Math.sin(decl)];
+}
+
+export function periodMinutes(meanMotionRevPerDay: number): number {
+  return 1440 / meanMotionRevPerDay;
+}
+
+/** Two-body estimate from mean motion + eccentricity; good enough for a HUD readout. */
+export function apogeePerigeeKm(meanMotionRevPerDay: number, ecc: number): { apogeeKm: number; perigeeKm: number } {
+  const n = (meanMotionRevPerDay * 2 * Math.PI) / 86400;
+  const a = Math.cbrt(MU_KM3_S2 / (n * n));
+  return { apogeeKm: a * (1 + ecc) - EARTH_EQ_RADIUS_KM, perigeeKm: a * (1 - ecc) - EARTH_EQ_RADIUS_KM };
+}
+
+const COMPASS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'] as const;
+
+export function compass16(azDeg: number): string {
+  const i = Math.round((((azDeg % 360) + 360) % 360) / 22.5) % 16;
+  return COMPASS[i];
+}
+
+export function formatDuration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+  if (m > 0) return `${m}m ${String(sec).padStart(2, '0')}s`;
+  return `${sec}s`;
+}
+
+export interface ObserverGd {
+  longitude: number;
+  latitude: number;
+  height: number;
+}
+
+export function observerFromLatLon(latDeg: number, lonDeg: number): ObserverGd {
+  return { longitude: lonDeg * DEG, latitude: latDeg * DEG, height: 0 };
+}

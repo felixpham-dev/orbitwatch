@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#03050c" />
+    <title>Orbitwatch — Every satellite, live in 3D</title>
+    <meta
+      name="description"
+      content="Orbitwatch tracks every active satellite in real time on a 3D globe. SGP4 propagation, passes over your location, no account, no server."
+    />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23050812'/%3E%3Ccircle cx='32' cy='32' r='13' fill='%231b3a6b'/%3E%3Cellipse cx='32' cy='32' rx='27' ry='10' fill='none' stroke='%236fd3ff' stroke-width='3' transform='rotate(-24 32 32)'/%3E%3Ccircle cx='52' cy='20' r='4' fill='%23ffc857'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <canvas id="scene" aria-label="3D globe showing live satellite orbits"></canvas>
+    <div class="vignette" aria-hidden="true"></div>
+
+    <div id="loading" role="status" aria-live="polite">
+      <div class="loading-inner">
+        <div class="loading-brand">ORBITWATCH</div>
+        <div class="loading-sub">Live orbital traffic · SGP4</div>
+        <div class="loading-bar"><i id="loading-fill"></i></div>
+        <div class="loading-text" id="loading-text">Loading orbital catalog…</div>
+      </div>
+    </div>
+
+    <div id="ui">
+      <aside id="left-panel" class="panel" aria-label="Catalog and overhead satellites">
+        <header class="brand">
+          <div class="brand-title">ORBITWATCH</div>
+          <div class="brand-sub">Live orbital traffic · SGP4</div>
+        </header>
+
+        <div class="search-wrap" id="search-wrap">
+          <input
+            id="search"
+            type="search"
+            placeholder="Search satellites…"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Search satellites"
+          />
+          <div id="search-results" class="search-results" role="listbox" hidden></div>
+        </div>
+
+        <div id="chips" class="chips" role="group" aria-label="Filter by category"></div>
+
+        <section class="over-me">
+          <div class="section-head">
+            <span class="eyebrow">Over me</span>
+            <button id="btn-locate" class="ghost-btn" type="button" title="Use my current location">◎ Locate</button>
+          </div>
+          <div class="obs-row">
+            <label class="obs-field"><span>Lat</span><input id="obs-lat" type="number" step="0.01" min="-90" max="90" inputmode="decimal" /></label>
+            <label class="obs-field"><span>Lon</span><input id="obs-lon" type="number" step="0.01" min="-180" max="180" inputmode="decimal" /></label>
+          </div>
+          <div id="obs-status" class="obs-status">—</div>
+          <div id="over-list" class="over-list"></div>
+        </section>
+      </aside>
+
+      <div id="timebar" class="panel" role="group" aria-label="Time controls">
+        <button id="btn-play" class="play-btn" type="button" aria-label="Pause time">❚❚</button>
+        <div class="time-readout">
+          <div id="time-utc" class="time-utc">—</div>
+          <div id="time-local" class="time-local">—</div>
+        </div>
+        <div id="speeds" class="speeds"></div>
+        <button id="btn-now" class="now-btn" type="button">Now</button>
+      </div>
+
+      <aside id="right-panel" class="panel" aria-label="Satellite details">
+        <div id="details-empty" class="details-empty">
+          <div class="eyebrow">Nothing selected</div>
+          <p>Click any point around Earth — or pick from the lists — to trace its orbit, ground track and next passes over your location.</p>
+          <ul class="legend">
+            <li><kbd>Drag</kbd> rotate globe</li>
+            <li><kbd>Scroll</kbd> zoom</li>
+            <li><kbd>Click</kbd> inspect a satellite</li>
+          </ul>
+        </div>
+        <div id="details" hidden>
+          <div class="details-head">
+            <div class="details-title">
+              <h2 id="sel-name">—</h2>
+              <div id="sel-tags" class="sel-tags"></div>
+            </div>
+            <button id="btn-close" class="close-btn" type="button" aria-label="Close satellite details">×</button>
+          </div>
+          <div id="sel-stats" class="stats"></div>
+          <div class="passes-wrap">
+            <div class="section-head"><span class="eyebrow">Next passes over you</span><span id="passes-note" class="hint">24 h · ≥ 5°</span></div>
+            <div id="passes" class="passes"></div>
+          </div>
+        </div>
+      </aside>
+
+      <div id="attribution">SGP4 · satellite.js — catalog CelesTrak GP — imagery NASA / three.js</div>
+      <div id="tooltip" hidden></div>
+      <div id="sat-label" hidden><i></i><span></span></div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

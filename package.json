@@ -1,0 +1,27 @@
+{
+  "name": "orbitwatch",
+  "version": "0.1.0",
+  "description": "Track every active satellite live in 3D — SGP4 on a Three.js globe, zero backend, free on Cloudflare Pages.",
+  "main": "index.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4173",
+    "fetch:sats": "node scripts/fetch-satellites.mjs",
+    "check": "node scripts/selfcheck.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "satellite.js": "^7.2.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.3"
+  },
+  "private": "true",
+  "type": "module"
+}

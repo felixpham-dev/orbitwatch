@@ -1,0 +1,104 @@
+# Orbitwatch
+
+**Every active satellite, live in 3D — free in a browser tab.**
+
+Orbitwatch propagates the whole active satellite catalog (≈17,000 objects, SGP4) on a Three.js globe. Scrub time forward and backward, filter the swarm, click any object to trace its orbit and ground track, and see which satellites are above your horizon right now plus the next passes over your location.
+
+No backend, no database, no API keys. It is a static site that runs entirely in the browser and fits comfortably on Cloudflare Pages' free tier.
+
+## Features
+
+- **3D Earth** — day/night shader with NASA city lights, sun glint, cloud layer, atmosphere halo, procedural starfield, bloom.
+- **17k satellites** — positions propagated in a Web Worker with `satellite.js` (SGP4) from an OMM/GP snapshot; colour-coded by category (Stations, Starlink, OneWeb, Navigation, Weather, Science, Other) with filter chips.
+- **Time machine** — play/pause, speeds from 1× to 1 day/s, jump back to *Now*.
+- **Inspect anything** — click a point (or search / pick a row) for live altitude, speed, sub-point, period, apogee/perigee, the real ECI orbit trace and ground track.
+- **Over me** — set your latitude/longitude (or use browser geolocation): live list of satellites above your horizon with elevation, compass bearing and range, plus the next 24 h passes (≥ 5°) for the selected satellite.
+- **Shareable state by URL-free design** — everything lives in the browser; your location is stored in `localStorage` only.
+
+## Quick start
+
+```bash
+npm install
+npm run dev          # http://localhost:5173
+npm run build        # typecheck + production bundle in dist/
+npm run preview      # serve dist/ on http://localhost:4173
+npm run check        # assert-based self-check of orbit math, catalog, transforms
+npm run fetch:sats   # refresh public/data/satellites.json from CelesTrak
+```
+
+Node 22+ is recommended (`scripts/fetch-satellites.mjs` and `scripts/selfcheck.mjs` import TypeScript modules directly via Node's native type stripping).
+
+## Deploy to Cloudflare Pages (free)
+
+Dashboard → **Workers & Pages → Create → Pages**, connect this repo:
+
+| Setting | Value |
+| --- | --- |
+| Build command | `npm run build` |
+| Build output directory | `dist` |
+| Environment variables | none |
+
+Or from the CLI:
+
+```bash
+npm run build
+npx wrangler pages deploy dist --project-name orbitwatch
+```
+
+`wrangler.toml` already sets `pages_build_output_dir = "dist"`. `public/_headers` marks hashed `/assets/*` immutable and caches textures/data. Everything is static: no Functions, no D1, no R2 required (largest file: `satellites.json` ≈ 7.2 MB, well under the 25 MiB/file limit; Cloudflare compresses it on the edge).
+
+## Data refresh
+
+`public/data/satellites.json` is a trimmed snapshot of CelesTrak GP data (`GROUP=active,stations`, OMM JSON). Refresh it periodically:
+
+```bash
+npm run fetch:sats
+```
+
+- CelesTrak rate-limits re-downloads of unchanged GP data (HTTP 403 *"GP data has not updated since your last successful download"*). The script merges into the existing snapshot, so a partial refresh (one group refused) never drops satellites; if nothing was fetched it keeps the old file and exits 0.
+- `npm run check` uses the snapshot timestamp and ISS elements — run it after refreshing, or if the snapshot gets very old.
+- For a hands-off setup, run `npm run fetch:sats` on a daily GitHub Actions schedule and let Cloudflare Pages rebuild on commit.
+
+## Architecture
+
+```
+index.html            HUD markup (panels, time bar, loading overlay)
+src/main.ts           app state, UI wiring, main loop, worker I/O
+src/scene.ts          Three.js scene: Earth shaders, stars, satellite points, orbit/ground lines, bloom, picking
+src/worker.ts         Web Worker: json2satrec init, bulk SGP4 positions, details, visible-now, pass prediction
+src/lib/orbitMath.ts  coordinate conventions, sun direction helper, formatting
+src/lib/categories.ts name-based category heuristic + palette
+src/types.ts          shared message/catalog types
+scripts/              catalog fetch + self-check
+public/textures/      NASA Earth maps (via three.js r187 examples)
+public/data/          catalog snapshot (generated)
+```
+
+Coordinate conventions (covered by `npm run check`):
+
+- Satellites and orbit lines live in the ECI frame mapped to scene axes `(x, z, −y)` in Earth radii, so ECI north (+z) is Three.js +Y.
+- The Earth group is rotated by `rotation.y = GMST`; ground markers use `latLonToEarthLocal`, matching `SphereGeometry` equirectangular UVs. `eciToGeodetic` → lat/lon round-trips with the sub-point.
+- Sun direction comes from `satellite.sunPos(jday)`; the Earth shader mixes day/night textures around the terminator.
+
+Why a snapshot and a worker: no runtime calls to third-party APIs (CelesTrak, NASA, etc.), predictable cost, and 17k SGP4 propagations stay off the main thread. Positions are refreshed ~10×/s; details/passes/visible-now are computed on demand.
+
+## Known limitations (MVP)
+
+- SGP4 is fitted to each element set; accuracy drifts over days after the snapshot epoch — refresh the snapshot for best accuracy.
+- The globe treats Earth as a sphere (WGS84 geodetic vs geocentric latitude differs ~0.2° max) — fine for a visual tracker, not for antenna pointing.
+- "Over me" lists all catalogued objects above the horizon, including high-altitude navigation/GEO satellites — not only visually bright passes, and no sunlit/darkness check.
+- SGP4 outliers (corrupt elements) are hidden beyond 10 Earth radii.
+- No URL-encoded state or accounts; location is local-only.
+
+## Roadmap
+
+- **Sandbox mode (next):** reuse the globe/orbit renderer for a KSP-lite playground — design an orbit with Kepler/J2 elements, patched-conic transfer planner, maneuver nodes and launch simulation in a worker.
+- Sunlit/visibility flags for "visible passes", 2D fallback list, constellation groups (Starlink shells), timezone-aware pass export.
+
+## Attribution & licenses
+
+- Orbit propagation: [satellite.js](https://github.com/shashwatak/satellite-js) (MIT).
+- Catalog: CelesTrak GP data (OMM JSON) — credit CelesTrak; snapshot committed for offline/free static hosting.
+- Earth textures: NASA imagery via [three.js](https://threejs.org) r187 examples (public domain / three.js repository).
+- 3D engine: [three.js](https://threejs.org) (MIT). Build: Vite (MIT), TypeScript (Apache-2.0).
+- Code in this repository: MIT.
