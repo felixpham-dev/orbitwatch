@@ -11,7 +11,7 @@ No backend, no database, no API keys. It is a static site that runs entirely in 
 ## Features
 
 - **3D Earth** — day/night shader with NASA city lights, sun glint, cloud layer, atmosphere halo, procedural starfield, bloom.
-- **17k satellites** — positions propagated in a Web Worker with `satellite.js` (SGP4) from an OMM/GP snapshot; colour-coded by category (Stations, Starlink, OneWeb, Navigation, Weather, Science, Other) with filter chips.
+- **17k satellites** — positions propagated in a Web Worker with `satellite.js` (SGP4) from an OMM/GP snapshot; colour-coded by category (Stations, Starlink, OneWeb, Navigation, Weather, Science, Other) with filter chips, including **None** to hide every satellite and just look at Earth.
 - **Time machine** — play/pause, speeds from 1× to 1 day/s, jump back to *Now*.
 - **Inspect anything** — click a point (or search / pick a row) for live altitude, speed, sub-point, period, apogee/perigee, the real ECI orbit trace and ground track.
 - **Over me** — set your latitude/longitude, use browser geolocation, or click **⌖ Pick** then the globe: live list of satellites above your horizon with elevation, compass bearing and range, plus the next 24 h passes (≥ 5°) for the selected satellite. Passes where the satellite is sunlit while your sky is dark (sun below −6°) are highlighted **Visible**.

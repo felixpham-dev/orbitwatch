@@ -66,7 +66,7 @@ interface AppState {
   simTime: number;
   playing: boolean;
   speed: number;
-  filter: Cat | 'all';
+  filter: Cat | 'all' | 'none';
   query: string;
   observer: { lat: number; lon: number };
   ready: boolean;
@@ -379,7 +379,7 @@ function recomputeVisibility(): void {
   const q = state.query.trim().toLowerCase();
   const { alpha, cats, namesLower, total, filter, selected } = state;
   for (let i = 0; i < total; i++) {
-    let v = filter === 'all' || cats[i] === filter;
+    let v = filter === 'all' || (filter !== 'none' && cats[i] === filter);
     if (v && q && !namesLower[i].includes(q)) v = false;
     alpha[i] = v || i === selected ? 1 : 0;
   }
@@ -387,8 +387,9 @@ function recomputeVisibility(): void {
 }
 
 function buildChips(): void {
-  const defs: Array<{ key: Cat | 'all'; label: string; color: string; count: number }> = [
+  const defs: Array<{ key: Cat | 'all' | 'none'; label: string; color: string; count: number }> = [
     { key: 'all', label: 'All', color: '#e9effc', count: state.total },
+    { key: 'none', label: 'None', color: '#5f6f8c', count: 0 },
     ...CATS.map((c) => ({ key: c, label: CAT_META[c].label, color: CAT_META[c].color, count: state.counts[c] ?? 0 })),
   ];
   chipsEl.innerHTML = defs
@@ -604,6 +605,7 @@ function selectSatellite(index: number | null): void {
     document.body.classList.remove('has-selection');
     detailsAtSim = -Infinity;
     passesAtSim = -Infinity;
+    recomputeVisibility();
     scheduleUrlSync();
     return;
   }
@@ -1661,8 +1663,9 @@ function bindEvents(): void {
   chipsEl.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-cat]');
     if (!btn) return;
-    const cat = btn.dataset.cat as Cat | 'all';
+    const cat = btn.dataset.cat as Cat | 'all' | 'none';
     state.filter = state.filter === cat && cat !== 'all' ? 'all' : cat;
+    if (state.filter === 'none' && state.selected >= 0) selectSatellite(null);
     buildChips();
     recomputeVisibility();
   });
