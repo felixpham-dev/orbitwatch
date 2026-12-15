@@ -2,7 +2,7 @@
 
 **Every active satellite, live in 3D — free in a browser tab.**
 
-**Live:** https://orbitwatch-cjk.pages.dev
+**Live:** https://orbitalwatch.pages.dev
 
 Orbitwatch propagates the whole active satellite catalog (≈17,000 objects, SGP4) on a Three.js globe. Scrub time forward and backward, filter the swarm, click any object to trace its orbit and ground track, and see which satellites are above your horizon right now plus the next passes over your location.
 
@@ -45,7 +45,7 @@ Or from the CLI:
 
 ```bash
 npm run build
-npx wrangler pages deploy dist --project-name orbitwatch
+npx wrangler pages deploy dist --project-name orbitalwatch
 ```
 
 `wrangler.toml` already sets `pages_build_output_dir = "dist"`. `public/_headers` marks hashed `/assets/*` immutable and caches textures/data. Everything is static: no Functions, no D1, no R2 required (largest file: `satellites.json` ≈ 7.2 MB, well under the 25 MiB/file limit; Cloudflare compresses it on the edge).
