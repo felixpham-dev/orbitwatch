@@ -17,6 +17,7 @@ No backend, no database, no API keys. It is a static site that runs entirely in 
 - **Over me** — set your latitude/longitude, use browser geolocation, or click **⌖ Pick** then the globe: live list of satellites above your horizon with elevation, compass bearing and range, plus the next 24 h passes (≥ 5°) for the selected satellite. Passes where the satellite is sunlit while your sky is dark (sun below −6°) are highlighted **Visible**.
 - **Shareable views** — the Share button copies a link encoding the selected satellite, observer location, paused time and speed; state still lives in the browser, and your location is stored in `localStorage` only.
 - **ORBITAL Sandbox (preview)** — switch **LIVE → SANDBOX** to fly a demo vessel on two-body Kepler segments around Earth and Moon, patched at the Moon's sphere of influence (66,100 km). Pick a launch site for a due-east 400 km insertion, or shape the conic with the orbit editor (perigee, apogee, inclination, RAAN, argument of perigee, true anomaly). Plan an impulsive burn on a future maneuver node (prograde / normal Δv, cyan preview conic), warp to it (auto-stops at the node and at SOI crossings), burn against a finite Δv budget, and chase a real catalog target such as the ISS with live range / relative-speed readouts. Six missions (**Orbit 101, Polar orbit, Geostationary, Deorbit burn, Catch the ISS, Lunar encounter**) lock the orbit editor, enforce a Δv budget and store personal bests in `localStorage`. An optional **Tutorial** button in the sandbox panel opens a 7-step walkthrough (controls, maneuver nodes, mission recipes, targets, Moon patched conics); it never opens on its own. Simplified physics: spherical Earth and Moon, low-precision Keplerian Moon ephemeris, no atmosphere, staging or drag; one burn node at a time (`docs/PLAN.md` Phase B).
+- **MOONFALL (hypothetical impact)** — a third mode that starts from the real current lunar state (Brown lunar theory via `astronomy-engine`, true-equator-of-date frame, Earth GMST and Sun) and asks: what if a retrograde brake (≈0.8 km/s) dropped the Moon onto an Earth-impacting two-body transfer? It computes the ~5-day fall, contact time, impact coordinates, ~9.9 km/s impact speed and equilibrium tide growth (from ~0.3 m to tens of km), with a live HUD, timeline, cinematic auto camera (drag to take over; **Auto cam** resumes), tidal deformation of Earth and clouds, glowing Roche-limit breakup chunks, flash, expanding shockwave, ~26k molten ejecta particles, crack/heat shader, camera shake and a synthesised impact rumble (Web Audio, after the brake click). Honest limits: the brake is a hypothetical external intervention, the tidal bulge visual is exaggerated ×120, and the impact lighting, Roche fragmentation and ejecta are a stylised visualization — not a hydrocode simulation.
 
 ## Quick start
 
@@ -95,13 +96,14 @@ Why a snapshot and a worker: no runtime calls to third-party APIs (CelesTrak, NA
 
 ## Roadmap
 
-- **Sandbox mode (next):** reuse the globe/orbit renderer for a KSP-lite playground — design an orbit with Kepler/J2 elements, patched-conic transfer planner, maneuver nodes and launch simulation in a worker.
-- Sunlit/visibility flags for "visible passes", 2D fallback list, constellation groups (Starlink shells), timezone-aware pass export.
+- **Sandbox / Moonfall next:** multi-node maneuver queue, finite-burn ascent, more Moonfall scenarios (flyby, grazing impact) and a performance pass on low-end GPUs/mobile.
+- 2D fallback list, constellation groups (Starlink shells), timezone-aware pass export.
 
 ## Attribution & licenses
 
 - Orbit propagation: [satellite.js](https://github.com/shashwatak/satellite-js) (MIT).
 - Catalog: CelesTrak GP data (OMM JSON) — credit CelesTrak; snapshot committed for offline/free static hosting.
-- Earth textures: NASA imagery via [three.js](https://threejs.org) r187 examples (public domain / three.js repository).
+- Earth and Moon textures: NASA imagery via [three.js](https://threejs.org) r187 examples (public domain / three.js repository).
+- Lunar ephemeris: [astronomy-engine](https://github.com/cosinekitty/astronomy) (MIT), Brown lunar theory.
 - 3D engine: [three.js](https://threejs.org) (MIT). Build: Vite (MIT), TypeScript (Apache-2.0).
 - Code in this repository: MIT.

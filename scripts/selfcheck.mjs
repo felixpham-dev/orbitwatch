@@ -40,6 +40,17 @@ import {
   MOON_PERIOD_S,
 } from '../src/sandbox/physics.ts';
 import { CHALLENGES, evaluateChallenge } from '../src/sandbox/challenges.ts';
+import {
+  R_CONTACT_KM,
+  ROCHE_LIMIT_KM,
+  TIDE_VISUAL_MAX,
+  createMoonfallScenario,
+  equilibriumTideM,
+  formatMassTnt,
+  moonfallStateAt,
+  realMoonState,
+  visualTideAmp,
+} from '../src/moonfall/sim.ts';
 
 let checks = 0;
 const ok = (cond, msg) => {
@@ -444,6 +455,42 @@ ok(snap.sats.length > 5_000, `catalog has satellites (${snap.sats.length})`);
     ok(Math.abs(dist - MOON_SOI_KM) < 5, 'exit handoff sits on the SOI boundary');
   }
   ok(MU_MOON > 4000 && MU_MOON < 5000, 'Moon gravitational parameter set');
+}
+
+// 11. Moonfall hypothetical scenario (real ephemeris + Earth-impact transfer + tide model)
+{
+  const t0 = Date.UTC(2026, 11, 15, 12, 0, 0);
+  const real = realMoonState(t0);
+  const len = (p) => Math.hypot(p.x, p.y, p.z);
+  const realDist = len(real.r);
+  const realSpeed = len(real.v);
+  ok(realDist > 356000 && realDist < 407000, `real Moon distance in range (${realDist.toFixed(0)} km)`);
+  ok(realSpeed > 0.9 && realSpeed < 1.1, `real Moon speed in range (${realSpeed.toFixed(3)} km/s)`);
+
+  const sc = createMoonfallScenario(t0);
+  ok(sc.impactEtaMs > 4.5 * 86400000 && sc.impactEtaMs < 6 * 86400000, `impact in ~5 days (${(sc.impactEtaMs / 86400000).toFixed(2)} d)`);
+  ok(sc.impactSpeedKmS > 9.4 && sc.impactSpeedKmS < 10.4, `impact speed near 9.9 km/s (${sc.impactSpeedKmS.toFixed(2)})`);
+  ok(sc.brakeDvKmS > 0.6 && sc.brakeDvKmS < 1.1, `hypothetical brake ~0.8 km/s (${sc.brakeDvKmS.toFixed(3)})`);
+  ok(Math.abs(len(sc.impactR) - R_CONTACT_KM) < 0.5, 'impact state lies at Earth-Moon contact radius');
+  ok(sc.impactLatDeg >= -29 && sc.impactLatDeg <= 29, `impact latitude within lunar inclination range (${sc.impactLatDeg.toFixed(1)})`);
+  ok(sc.impactLonDeg >= -180 && sc.impactLonDeg <= 180, 'impact longitude valid');
+  const rvDot = sc.brakedState.r.x * sc.brakedState.v.x + sc.brakedState.r.y * sc.brakedState.v.y + sc.brakedState.r.z * sc.brakedState.v.z;
+  ok(Math.abs(rvDot) < 1e-6 * realDist, 'braked state starts at apoapsis (radial velocity zero)');
+  ok(sc.realState.r.x === real.r.x && sc.realState.r.z === real.r.z, 'scenario starts from the real lunar state');
+
+  const mid = moonfallStateAt(sc, t0 + sc.impactEtaMs / 2, true);
+  ok(mid.distKm > R_CONTACT_KM && mid.distKm < sc.realDistanceKm, 'Moon falls monotonically between start and contact');
+  ok(mid.tideM > equilibriumTideM(sc.realDistanceKm) * 1.5, 'tide grows as the Moon approaches');
+  const hit = moonfallStateAt(sc, sc.impactMs + 5000, true);
+  ok(hit.atImpact && Math.abs(hit.distKm - R_CONTACT_KM) < 0.5, 'post-impact state clamps to contact');
+  ok(equilibriumTideM(384400) > 0.34 && equilibriumTideM(384400) < 0.38, 'equilibrium lunar tide ~0.36 m at mean distance');
+  ok(equilibriumTideM(10000) > 15000, 'tide reaches kilometre scale near approach');
+  ok(visualTideAmp(sc.realDistanceKm) < 0.001, 'visual tide bulge negligible at real lunar distance');
+  ok(visualTideAmp(R_CONTACT_KM) > 0.1 && visualTideAmp(R_CONTACT_KM) <= TIDE_VISUAL_MAX, 'visual tide bulge is dramatic and clamped near contact');
+  ok(visualTideAmp(15000) > visualTideAmp(50000), 'visual tide bulge grows monotonically closer in');
+  ok(ROCHE_LIMIT_KM > R_CONTACT_KM && ROCHE_LIMIT_KM < 25000, 'Roche limit sits between contact and 25,000 km');
+  const mt = formatMassTnt(sc.impactSpeedKmS);
+  ok(mt > 1e12 && mt < 1e16, `impact energy is catastrophic scale (${mt.toExponential(1)} Mt TNT)`);
 }
 
 console.log(`selfcheck passed: ${checks} assertions, ${snap.sats.length} satellites, snapshot ${snap.generatedAt}`);

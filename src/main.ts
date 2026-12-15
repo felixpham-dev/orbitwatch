@@ -3,6 +3,16 @@ import { Color } from 'three';
 import * as satellite from 'satellite.js';
 import { OrbitwatchScene } from './scene.ts';
 import { CATS, CAT_META, categorize } from './lib/categories.ts';
+import {
+  R_CONTACT_KM,
+  ROCHE_LIMIT_KM,
+  createMoonfallScenario,
+  equilibriumTideM,
+  formatMassTnt,
+  moonfallStateAt,
+  type MoonfallScenario,
+  type MoonfallState,
+} from './moonfall/sim.ts';
 import { DEG, compass16, eciToScene, formatDuration, sunEciDirection } from './lib/orbitMath.ts';
 import { buildShareQuery, parseShareParams } from './lib/shareState.ts';
 import {
@@ -96,9 +106,27 @@ const loadingFill = $('loading-fill');
 const loadingText = $('loading-text');
 const modeLiveBtn = $<HTMLButtonElement>('mode-live');
 const modeSandboxBtn = $<HTMLButtonElement>('mode-sandbox');
+const modeMoonfallBtn = $<HTMLButtonElement>('mode-moonfall');
 const brandSub = $('brand-sub');
 const sbLeft = $('sb-left');
 const sbPanel = $('sb-panel');
+const mfLeft = $('mf-left');
+const mfPanel = $('mf-panel');
+const mfPhase = $('mf-phase');
+const mfDv = $('mf-dv');
+const mfCountdown = $('mf-countdown');
+const mfCountdownLabel = $('mf-countdown-label');
+const mfHeroSub = $('mf-hero-sub');
+const mfTide = $('mf-tide');
+const mfTideBar = $<HTMLElement>('mf-tide-bar');
+const mfBrake = $<HTMLButtonElement>('mf-brake');
+const mfRestart = $<HTMLButtonElement>('mf-restart');
+const mfPlay = $<HTMLButtonElement>('mf-play');
+const mfSpeeds = $('mf-speeds');
+const mfCamera = $<HTMLButtonElement>('mf-camera');
+const mfStats = $('mf-stats');
+const mfMetrics = $('mf-metrics');
+const mfTimeline = $('mf-timeline');
 const sbSite = $<HTMLSelectElement>('sb-site');
 const sbLaunchBtn = $<HTMLButtonElement>('sb-launch');
 const sbStats = $('sb-stats');
@@ -213,8 +241,23 @@ let urlSyncTimer = 0;
 let shareFeedbackTimer = 0;
 
 // --- Sandbox runtime ---
-type ViewMode = 'live' | 'sandbox';
+type ViewMode = 'live' | 'sandbox' | 'moonfall';
 type SliderKey = keyof typeof sbSliders;
+type MfPhase = 'real' | 'fall' | 'roche' | 'impact' | 'aftermath';
+
+interface MfSpeedOption {
+  key: string;
+  label: string;
+  msPerSec: number | null;
+}
+
+const MF_SPEEDS: MfSpeedOption[] = [
+  { key: 'auto', label: 'Auto', msPerSec: null },
+  { key: '10m', label: '10 min/s', msPerSec: 600_000 },
+  { key: '1h', label: '1 h/s', msPerSec: 3_600_000 },
+  { key: '6h', label: '6 h/s', msPerSec: 21_600_000 },
+  { key: '1d', label: '1 day/s', msPerSec: 86_400_000 },
+];
 
 const SB_SITES = [
   { name: 'Kennedy Space Center', lat: 28.5, lon: -80.6 },
@@ -265,6 +308,20 @@ let satStateSeq = 0;
 const satStateWaiters = new Map<number, (st: EciState | null) => void>();
 let sbTutIndex = 0;
 let sbTutWasPlaying = false;
+
+// --- Moonfall runtime ---
+let mfScenario: MoonfallScenario | null = null;
+let mfBraked = false;
+let mfPlaying = false;
+let mfSimMs = 0;
+let mfFxTime = -1;
+let mfSpeedKey = 'auto';
+let mfAutoCam = true;
+let mfImpactStarted = false;
+let mfLastState: MoonfallState | null = null;
+let mfLastUiAt = 0;
+let mfAudioCtx: AudioContext | null = null;
+let mfSoundOn = true;
 
 // Items are static author strings; keep them free of user data.
 const SB_TUTORIAL_STEPS: Array<{ title: string; items: string[] }> = [
@@ -1501,25 +1558,380 @@ function closeSbTutorial(resume = true): void {
   sbTutorialOpen.focus();
 }
 
+// --- Moonfall UI / simulation ---
+const MF_PHASE_ORDER: MfPhase[] = ['real', 'fall', 'roche', 'impact', 'aftermath'];
+const MF_PHASE_LABEL: Record<MfPhase, string> = {
+  real: 'Real orbit',
+  fall: 'Transfer fall',
+  roche: 'Roche limit',
+  impact: 'Contact',
+  aftermath: 'Aftermath',
+};
+
+function fmtMfKm(km: number): string {
+  return `${Math.round(km).toLocaleString('en-US')} km`;
+}
+
+function fmtMfTide(metres: number): string {
+  if (metres < 1000) return `${metres.toFixed(metres < 10 ? 2 : 1)} m`;
+  return `${(metres / 1000).toFixed(metres < 10000 ? 2 : 1)} km`;
+}
+
+function fmtMfMtTnt(megatons: number): string {
+  const exp = Math.floor(Math.log10(megatons));
+  const mant = megatons / Math.pow(10, exp);
+  const sup = String(exp).replace('-', '⁻').replace(/\d/g, (d) => '⁰¹²³⁴⁵⁶⁷⁸⁹'[Number(d)]);
+  return `${mant.toFixed(1)}×10${sup} Mt`;
+}
+
+function fmtMfCountdown(remainingMs: number): string {
+  const s = Math.max(0, Math.ceil(remainingMs / 1000));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (d > 0) return `T− ${d}d ${pad2(h)}h ${pad2(m)}m`;
+  if (h > 0) return `T− ${h}h ${pad2(m)}m ${pad2(sec)}s`;
+  return `T− ${pad2(m)}:${pad2(sec)}`;
+}
+
+function mfPhaseKey(): MfPhase {
+  if (!mfBraked) return 'real';
+  if (mfFxTime >= 0) return mfFxTime >= 7 ? 'aftermath' : 'impact';
+  return mfLastState?.roche ? 'roche' : 'fall';
+}
+
+function mfBuildUi(): void {
+  const leftDefs: Array<[string, string]> = [
+    ['dist', 'Distance'],
+    ['speed', 'Rel. speed'],
+    ['site', 'Impact site'],
+    ['tide', 'Contact tide'],
+    ['dv', 'Brake Δv'],
+    ['roche', 'Roche limit'],
+  ];
+  mfStats.innerHTML = leftDefs
+    .map(([k, l]) => `<div class="mf-stat" data-mf-k="${k}"><span class="k">${l}</span><span class="v">—</span></div>`)
+    .join('');
+  const metricDefs: Array<[string, string]> = [
+    ['realDist', 'Real distance'],
+    ['realSpeed', 'Real speed'],
+    ['dv', 'Brake Δv'],
+    ['eta', 'Impact ETA'],
+    ['impactSpeed', 'Impact speed'],
+    ['site', 'Impact site'],
+    ['contactTide', 'Contact tide'],
+    ['energy', 'Kinetic energy'],
+  ];
+  mfMetrics.innerHTML = metricDefs
+    .map(([k, l]) => `<div class="stat" data-mf-k="${k}"><span class="stat-label">${l}</span><span class="stat-value">—</span></div>`)
+    .join('');
+  mfSpeeds.innerHTML = MF_SPEEDS.map(
+    (s) => `<button class="mf-speed${s.key === mfSpeedKey ? ' active' : ''}" type="button" data-mf-speed="${s.key}">${s.label}</button>`,
+  ).join('');
+}
+
+function mfSetText(root: ParentNode, key: string, value: string): void {
+  const el = root.querySelector<HTMLElement>(`[data-mf-k="${key}"] .v, [data-mf-k="${key}"] .stat-value`);
+  if (el) el.textContent = value;
+}
+
+function mfUpdateUi(): void {
+  if (!mfScenario) return;
+  const sc = mfScenario;
+  const st = mfLastState ?? moonfallStateAt(sc, mfSimMs, mfBraked);
+  const phase = mfPhaseKey();
+  mfPhase.textContent = MF_PHASE_LABEL[phase];
+  const activeIdx = MF_PHASE_ORDER.indexOf(phase);
+  mfTimeline.querySelectorAll<HTMLLIElement>('li').forEach((li) => {
+    const idx = MF_PHASE_ORDER.indexOf(li.dataset.mfPhase as MfPhase);
+    li.classList.toggle('active', idx === activeIdx);
+    li.classList.toggle('done', idx >= 0 && idx < activeIdx);
+  });
+
+  const site = `${Math.abs(sc.impactLatDeg).toFixed(1)}°${sc.impactLatDeg >= 0 ? 'N' : 'S'} ${Math.abs(sc.impactLonDeg).toFixed(1)}°${sc.impactLonDeg >= 0 ? 'E' : 'W'}`;
+  const contactTide = equilibriumTideM(R_CONTACT_KM);
+  if (!mfBraked) {
+    mfCountdownLabel.textContent = 'Real lunar distance · now';
+    mfCountdown.textContent = fmtMfKm(sc.realDistanceKm);
+    mfHeroSub.textContent = `Moon orbital speed ${sc.realSpeedKmS.toFixed(2)} km/s · waiting for brake`;
+  } else if (mfFxTime >= 0) {
+    const fx = mfFxTime;
+    const fxText = fx < 60 ? `${fx.toFixed(1)}s` : `${Math.floor(fx / 60)}m ${pad2(Math.floor(fx % 60))}s`;
+    mfCountdownLabel.textContent = fx < 7 ? 'Contact + real-time' : 'Aftermath · real-time';
+    mfCountdown.textContent = `T+ ${fxText}`;
+    mfHeroSub.textContent =
+      fx < 7
+        ? `Impact at ${site} · shockwave crossing the globe`
+        : 'Global molten aftermath · Reset to replay';
+  } else {
+    const remaining = Math.max(0, sc.impactMs - mfSimMs);
+    mfCountdownLabel.textContent = phase === 'roche' ? 'Roche breakup · time to contact' : 'Time to contact';
+    mfCountdown.textContent = fmtMfCountdown(remaining);
+    mfHeroSub.textContent =
+      phase === 'roche'
+        ? `Inside 18,400 km · Moon breaking apart · ${st.speedKmS.toFixed(2)} km/s`
+        : `Distance ${fmtMfKm(st.distKm)} · ${st.speedKmS.toFixed(2)} km/s`;
+  }
+  mfCountdown.classList.toggle('hot', mfBraked && mfFxTime < 0 && (mfLastState?.distKm ?? Infinity) < 30000);
+
+  mfDv.textContent = `−${sc.brakeDvKmS.toFixed(2)} km/s`;
+  mfTide.textContent = fmtMfTide(st.tideM);
+  const tidePct = Math.max(0, Math.min(100, ((Math.log10(Math.max(st.tideM, 0.1)) - Math.log10(0.3)) / (Math.log10(40000) - Math.log10(0.3))) * 100));
+  mfTideBar.style.width = `${tidePct.toFixed(1)}%`;
+
+  mfSetText(mfStats, 'dist', fmtMfKm(st.distKm));
+  mfSetText(mfStats, 'speed', `${st.speedKmS.toFixed(2)} km/s`);
+  mfSetText(mfStats, 'site', site);
+  mfSetText(mfStats, 'tide', fmtMfTide(contactTide));
+  mfSetText(mfStats, 'dv', `−${sc.brakeDvKmS.toFixed(2)} km/s`);
+  mfSetText(mfStats, 'roche', !mfBraked ? '18,400 km' : mfFxTime >= 0 ? 'Passed' : st.roche ? 'Breaking up' : 'Not yet');
+  const rocheTile = mfStats.querySelector<HTMLElement>('[data-mf-k="roche"]');
+  if (rocheTile) rocheTile.classList.toggle('warn', mfBraked && mfFxTime < 0 && !!mfLastState?.roche);
+
+  mfSetText(mfMetrics, 'realDist', fmtMfKm(sc.realDistanceKm));
+  mfSetText(mfMetrics, 'realSpeed', `${sc.realSpeedKmS.toFixed(3)} km/s`);
+  mfSetText(mfMetrics, 'dv', `−${sc.brakeDvKmS.toFixed(3)} km/s`);
+  mfSetText(mfMetrics, 'eta', mfBraked && mfFxTime < 0 ? formatDuration(Math.max(0, sc.impactMs - mfSimMs)) : '—');
+  mfSetText(mfMetrics, 'impactSpeed', `${sc.impactSpeedKmS.toFixed(2)} km/s`);
+  mfSetText(mfMetrics, 'site', site);
+  mfSetText(mfMetrics, 'contactTide', fmtMfTide(contactTide));
+  mfSetText(mfMetrics, 'energy', fmtMfMtTnt(formatMassTnt(sc.impactSpeedKmS)));
+
+  mfBrake.disabled = mfBraked;
+  mfBrake.textContent = mfBraked ? 'Brake applied' : 'Brake Moon & drop';
+  mfPlay.disabled = !mfBraked || mfFxTime >= 0;
+  mfPlay.textContent = mfPlaying ? '❚❚' : '▶';
+  mfPlay.setAttribute('aria-label', mfPlaying ? 'Pause simulation' : 'Play simulation');
+  mfSpeeds.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
+    b.disabled = !mfBraked || mfFxTime >= 0;
+    b.classList.toggle('active', b.dataset.mfSpeed === mfSpeedKey);
+  });
+  const autoBtn = mfSpeeds.querySelector<HTMLButtonElement>('button[data-mf-speed="auto"]');
+  if (autoBtn && mfSpeedKey === 'auto' && mfBraked && mfFxTime < 0) {
+    const sp = mfEffectiveMsPerSec();
+    autoBtn.title = sp >= 3_600_000 ? `Auto · ${Math.round(sp / 3_600_000)} h/s` : sp >= 60_000 ? `Auto · ${Math.round(sp / 60_000)} min/s` : `Auto · ${Math.round(sp / 1000)} s/s`;
+  }
+  mfCamera.classList.toggle('active', mfAutoCam);
+  mfCamera.setAttribute('aria-pressed', String(mfAutoCam));
+}
+
+function mfEffectiveMsPerSec(): number {
+  const opt = MF_SPEEDS.find((s) => s.key === mfSpeedKey) ?? MF_SPEEDS[0];
+  if (opt.msPerSec !== null) return opt.msPerSec;
+  if (!mfScenario) return 60_000;
+  const remMin = Math.max(0, mfScenario.impactMs - mfSimMs) / 60_000;
+  if (remMin > 120) return 20 * 3_600_000;
+  if (remMin > 42) return 20 * 60_000;
+  if (remMin > 10) return 6 * 60_000;
+  if (remMin > 1) return 2 * 60_000;
+  return 15_000;
+}
+
+function ensureMfAudio(): void {
+  if (!mfSoundOn) return;
+  try {
+    if (!mfAudioCtx) mfAudioCtx = new AudioContext();
+    if (mfAudioCtx.state === 'suspended') void mfAudioCtx.resume();
+  } catch {
+    mfAudioCtx = null;
+  }
+}
+
+function playMoonfallBoom(): void {
+  if (!mfSoundOn) return;
+  try {
+    const ctx = mfAudioCtx ?? new AudioContext();
+    mfAudioCtx = ctx;
+    const dur = 4.2;
+    const sr = ctx.sampleRate;
+    const buf = ctx.createBuffer(1, Math.floor(sr * dur), sr);
+    const data = buf.getChannelData(0);
+    let brown = 0;
+    for (let i = 0; i < data.length; i++) {
+      const t = i / sr;
+      const env = Math.exp(-t * 1.05);
+      const white = Math.random() * 2 - 1;
+      brown = brown * 0.97 + white * 0.03;
+      const rumble = Math.sin(2 * Math.PI * (44 - 7 * t) * t) * 0.55 + brown * 5.5;
+      data[i] = (rumble * 0.65 + white * 0.2) * env;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const filt = ctx.createBiquadFilter();
+    filt.type = 'lowpass';
+    filt.frequency.setValueAtTime(900, ctx.currentTime);
+    filt.frequency.exponentialRampToValueAtTime(110, ctx.currentTime + 3.5);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.5, ctx.currentTime + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur);
+    src.connect(filt);
+    filt.connect(gain);
+    gain.connect(ctx.destination);
+    src.start();
+    src.stop(ctx.currentTime + dur);
+  } catch {
+    /* audio unavailable */
+  }
+}
+
+function mfDesiredCamera(st: MoonfallState): { target: [number, number, number]; pos: [number, number, number] } {
+  const cam = scene.camera;
+  const aspect = cam.aspect || 1;
+  const tanV = Math.tan((cam.fov * DEG) / 2);
+  const tanH = tanV * aspect;
+  if (!mfBraked) {
+    return { target: [0, 0, 0], pos: [0.6, 1.25, 3.7] };
+  }
+  const mp = eciToScene(st.r.x, st.r.y, st.r.z);
+  const r = Math.hypot(mp[0], mp[1], mp[2]) || 1;
+  const nx = mp[0] / r;
+  const ny = mp[1] / r;
+  const nz = mp[2] / r;
+  let sx = nz;
+  let sz = -nx;
+  const sl = Math.hypot(sx, sz);
+  if (sl < 0.05) {
+    sx = 1;
+    sz = 0;
+  } else {
+    sx /= sl;
+    sz /= sl;
+  }
+  const minTan = Math.min(tanV, tanH);
+  if (mfFxTime >= 0) {
+    // Swing around to face the impact hemisphere for the shockwave / ejecta show.
+    const mx = nx * 0.9 + sx * 0.44;
+    const my = ny * 0.9;
+    const mz = nz * 0.9 + sz * 0.44;
+    const ml = Math.hypot(mx, my, mz) || 1;
+    const D = 1.05 / (0.86 * minTan);
+    return { target: [0, 0, 0], pos: [(mx / ml) * D, (my / ml) * D, (mz / ml) * D] };
+  }
+  const D = Math.max(3.2, (r / 2 + 1.05) / (0.88 * minTan));
+  const mid: [number, number, number] = [mp[0] * 0.5, mp[1] * 0.5, mp[2] * 0.5];
+  return { target: mid, pos: [mid[0] + sx * D, mid[1], mid[2] + sz * D] };
+}
+
+function mfUpdateCamera(dt: number): void {
+  if (mode !== 'moonfall' || !mfScenario || !mfAutoCam || !mfLastState) return;
+  const want = mfDesiredCamera(mfLastState);
+  const cam = scene.camera;
+  const target = scene.controls.target;
+  const k = 1 - Math.exp(-dt * (mfFxTime >= 0 ? 3.1 : 2.2));
+  cam.position.x += (want.pos[0] - cam.position.x) * k;
+  cam.position.y += (want.pos[1] - cam.position.y) * k;
+  cam.position.z += (want.pos[2] - cam.position.z) * k;
+  target.x += (want.target[0] - target.x) * k;
+  target.y += (want.target[1] - target.y) * k;
+  target.z += (want.target[2] - target.z) * k;
+}
+
+function triggerMoonfallImpact(): void {
+  if (!mfScenario || mfImpactStarted) return;
+  mfImpactStarted = true;
+  mfFxTime = 0;
+  mfPlaying = false;
+  mfSimMs = mfScenario.impactMs;
+  const [ix, iy, iz] = eciToScene(mfScenario.impactWorldDir.x, mfScenario.impactWorldDir.y, mfScenario.impactWorldDir.z);
+  scene.startMoonfallImpact(ix, iy, iz);
+  playMoonfallBoom();
+  mfLastUiAt = 0;
+}
+
+function updateMoonfall(dt: number): void {
+  if (mode !== 'moonfall' || !mfScenario) return;
+  if (mfBraked && mfFxTime >= 0) {
+    mfFxTime += dt;
+    scene.updateMoonfallFx(mfFxTime);
+  } else if (mfBraked && mfPlaying && mfSimMs < mfScenario.impactMs) {
+    const sp = mfEffectiveMsPerSec();
+    mfSimMs = Math.min(mfScenario.impactMs, mfSimMs + dt * sp);
+    if (mfSimMs >= mfScenario.impactMs) triggerMoonfallImpact();
+  }
+  const st = moonfallStateAt(mfScenario, mfSimMs, mfBraked);
+  mfLastState = st;
+  const [mx, my, mz] = eciToScene(st.r.x, st.r.y, st.r.z);
+  if (mfFxTime < 0) {
+    const roche = st.roche
+      ? Math.max(0, Math.min(1, (ROCHE_LIMIT_KM - st.distKm) / (ROCHE_LIMIT_KM - R_CONTACT_KM)))
+      : 0;
+    scene.setMoonfallMoon(mx, my, mz, true, roche);
+    scene.setMoonfallTide(mx, my, mz, st.visualTideAmp);
+  } else {
+    scene.setMoonfallMoon(0, 0, 0, false, 0);
+    scene.setMoonfallTide(mx, my, mz, st.visualTideAmp * Math.max(0, 1 - mfFxTime * 0.5));
+  }
+  mfUpdateCamera(dt);
+  const now = performance.now();
+  if (now - mfLastUiAt > 100) {
+    mfLastUiAt = now;
+    mfUpdateUi();
+  }
+}
+
+function mfResetScenario(): void {
+  mfScenario = createMoonfallScenario(Date.now());
+  mfBraked = false;
+  mfPlaying = false;
+  mfSimMs = mfScenario.t0Ms;
+  mfFxTime = -1;
+  mfImpactStarted = false;
+  mfSpeedKey = 'auto';
+  mfAutoCam = true;
+  mfLastState = moonfallStateAt(mfScenario, mfSimMs, false);
+  scene.resetMoonfallFx();
+  scene.controls.maxDistance = 400;
+  scene.focusOnOrigin();
+  mfUpdateCamera(1);
+  mfUpdateUi();
+}
+
 function setMode(next: ViewMode): void {
   if (mode === next) return;
-  mode = next;
+  const prev = mode;
   const isSb = next === 'sandbox';
-  document.body.classList.toggle('mode-sandbox', isSb);
-  modeLiveBtn.classList.toggle('active', !isSb);
-  modeSandboxBtn.classList.toggle('active', isSb);
-  modeLiveBtn.setAttribute('aria-pressed', String(!isSb));
-  modeSandboxBtn.setAttribute('aria-pressed', String(isSb));
-  brandSub.textContent = isSb ? 'Orbital sandbox · Simplified physics' : 'Live orbital traffic · SGP4';
-  sbLeft.hidden = !isSb;
-  sbPanel.hidden = !isSb;
+  const isMf = next === 'moonfall';
+  const isLive = next === 'live';
 
-  if (isSb) {
-    liveSelectionBeforeSandbox = state.selected;
+  if (prev === 'sandbox') {
+    if (!sbTutorial.hidden) closeSbTutorial(false);
+    sbCancelNode();
+    scene.setSandboxActive(false);
+  }
+  if (prev === 'moonfall') {
+    mfPlaying = false;
+    scene.setMoonfallActive(false);
+    scene.controls.maxDistance = 160;
+  }
+  if (prev === 'live' && state.selected >= 0) liveSelectionBeforeSandbox = state.selected;
+  if (!isLive) {
     selectSatellite(null);
     detailsEmpty.hidden = true;
     detailsEl.hidden = true;
     setPlaying(false);
+  }
+  mode = next;
+  document.body.classList.toggle('mode-sandbox', isSb);
+  document.body.classList.toggle('mode-moonfall', isMf);
+  modeLiveBtn.classList.toggle('active', isLive);
+  modeSandboxBtn.classList.toggle('active', isSb);
+  modeMoonfallBtn.classList.toggle('active', isMf);
+  modeLiveBtn.setAttribute('aria-pressed', String(isLive));
+  modeSandboxBtn.setAttribute('aria-pressed', String(isSb));
+  modeMoonfallBtn.setAttribute('aria-pressed', String(isMf));
+  brandSub.textContent = isSb
+    ? 'Orbital sandbox · Simplified physics'
+    : isMf
+      ? 'Moonfall · Hypothetical impact'
+      : 'Live orbital traffic · SGP4';
+  sbLeft.hidden = !isSb;
+  sbPanel.hidden = !isSb;
+  mfLeft.hidden = !isMf;
+  mfPanel.hidden = !isMf;
+
+  if (isSb) {
     scene.setSandboxActive(true);
     scene.setSandboxSite(SB_SITES[sbSiteIndex].lat, SB_SITES[sbSiteIndex].lon);
     if (sbState0) {
@@ -1536,11 +1948,11 @@ function setMode(next: ViewMode): void {
     updateChallengeDesc();
     sbRenderChallengeStatus();
     if (sbCraft) sbRenderTelemetry(sbCraft);
+  } else if (isMf) {
+    scene.setMoonfallActive(true);
+    mfResetScenario();
   } else {
-    if (!sbTutorial.hidden) closeSbTutorial(false);
-    sbCancelNode();
-    scene.setSandboxActive(false);
-    sbPanel.hidden = true;
+    scene.controls.maxDistance = 160;
     if (liveSelectionBeforeSandbox >= 0 && liveSelectionBeforeSandbox < state.total) {
       selectSatellite(liveSelectionBeforeSandbox);
     } else {
@@ -1581,6 +1993,39 @@ function setSpeed(v: number): void {
 function bindEvents(): void {
   modeLiveBtn.addEventListener('click', () => setMode('live'));
   modeSandboxBtn.addEventListener('click', () => setMode('sandbox'));
+  modeMoonfallBtn.addEventListener('click', () => setMode('moonfall'));
+  mfBrake.addEventListener('click', () => {
+    if (!mfScenario || mfBraked) return;
+    ensureMfAudio();
+    mfBraked = true;
+    mfPlaying = true;
+    mfSimMs = mfScenario.t0Ms;
+    mfFxTime = -1;
+    mfImpactStarted = false;
+    mfSpeedKey = 'auto';
+    mfAutoCam = true;
+    mfLastUiAt = 0;
+    mfUpdateUi();
+  });
+  mfRestart.addEventListener('click', () => {
+    if (mode === 'moonfall') mfResetScenario();
+  });
+  mfPlay.addEventListener('click', () => {
+    if (!mfBraked || mfFxTime >= 0) return;
+    mfPlaying = !mfPlaying;
+    if (mfPlaying) ensureMfAudio();
+    mfUpdateUi();
+  });
+  mfSpeeds.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-mf-speed]');
+    if (!btn || btn.disabled) return;
+    mfSpeedKey = btn.dataset.mfSpeed ?? 'auto';
+    mfUpdateUi();
+  });
+  mfCamera.addEventListener('click', () => {
+    mfAutoCam = !mfAutoCam;
+    mfUpdateUi();
+  });
   sbSite.addEventListener('change', () => {
     const idx = Number(sbSite.value);
     if (!Number.isInteger(idx) || idx < 0 || idx >= SB_SITES.length) return;
@@ -1817,7 +2262,8 @@ let lastTimeUi = 0;
 
 function frame(now: number): void {
   requestAnimationFrame(frame);
-  const dt = Math.min((now - lastFrame) / 1000, 0.1);
+  const rawDt = Math.min((now - lastFrame) / 1000, 0.5);
+  const dt = Math.min(rawDt, 0.1);
   lastFrame = now;
 
   if (state.playing) {
@@ -1831,7 +2277,8 @@ function frame(now: number): void {
     }
   }
 
-  const date = new Date(state.simTime);
+  const skyMs = mode === 'moonfall' && mfScenario ? mfSimMs : state.simTime;
+  const date = new Date(skyMs);
   const gmst = satellite.gstime(date);
   const sp = satellite.sunPos(satellite.jday(date));
   const sunEci = sunEciDirection(sp.rtasc, sp.decl);
@@ -1842,9 +2289,11 @@ function frame(now: number): void {
     const [mx, my, mz] = eciToScene(moon.r.x, moon.r.y, moon.r.z);
     scene.setMoonPosition(mx, my, mz);
     sbUpdateCraft();
+  } else if (mode === 'moonfall') {
+    updateMoonfall(rawDt);
   }
 
-  if (state.ready && (state.playing || positionsDirty)) requestPositions();
+  if (mode !== 'moonfall' && state.ready && (state.playing || positionsDirty)) requestPositions();
 
   if (now - lastTimeUi > 100) {
     lastTimeUi = now;
@@ -1917,6 +2366,7 @@ async function boot(): Promise<void> {
 
   buildSpeeds();
   buildSandboxUi();
+  mfBuildUi();
   bindEvents();
   setPlaying(state.playing);
   obsLat.value = state.observer.lat.toFixed(3);
@@ -1959,6 +2409,12 @@ async function boot(): Promise<void> {
     maybeFinishLoading();
   });
   scene.setObserver(state.observer.lat, state.observer.lon);
+  scene.controls.addEventListener('start', () => {
+    if (mode === 'moonfall' && mfAutoCam) {
+      mfAutoCam = false;
+      mfUpdateUi();
+    }
+  });
   buildChips();
 
   worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });

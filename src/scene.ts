@@ -9,12 +9,20 @@ import { CAT_META } from './lib/categories.ts';
 import { earthLocalToLatLon, latLonToEarthLocal } from './lib/orbitMath.ts';
 
 const EARTH_VERT = /* glsl */ `
+  uniform vec3 uTideAxis;
+  uniform float uTideAmp;
   varying vec2 vUv;
   varying vec3 vNormalW;
   varying vec3 vViewDir;
+  varying vec3 vLocalDir;
   void main() {
     vUv = uv;
-    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vec3 dir = normalize(position);
+    vLocalDir = dir;
+    float c = clamp(dot(dir, normalize(uTideAxis)), -1.0, 1.0);
+    float tide = (1.5 * c * c - 0.5) * uTideAmp;
+    vec3 displaced = dir * (length(position) + tide);
+    vec4 wp = modelMatrix * vec4(displaced, 1.0);
     vNormalW = normalize(mat3(modelMatrix) * normal);
     vViewDir = normalize(cameraPosition - wp.xyz);
     gl_Position = projectionMatrix * viewMatrix * wp;
@@ -26,9 +34,33 @@ const EARTH_FRAG = /* glsl */ `
   uniform sampler2D uNightMap;
   uniform sampler2D uSpecMap;
   uniform vec3 uSunDir;
+  uniform vec3 uImpactAxis;
+  uniform float uImpactFx;
   varying vec2 vUv;
   varying vec3 vNormalW;
   varying vec3 vViewDir;
+  varying vec3 vLocalDir;
+
+  float hash13(vec3 p3) {
+    p3 = fract(p3 * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+  }
+  float vnoise(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash13(i);
+    float b = hash13(i + vec3(1.0, 0.0, 0.0));
+    float c = hash13(i + vec3(0.0, 1.0, 0.0));
+    float d = hash13(i + vec3(1.0, 1.0, 0.0));
+    float e = hash13(i + vec3(0.0, 0.0, 1.0));
+    float g = hash13(i + vec3(1.0, 0.0, 1.0));
+    float h = hash13(i + vec3(0.0, 1.0, 1.0));
+    float k = hash13(i + vec3(1.0, 1.0, 1.0));
+    return mix(mix(mix(a, b, f.x), mix(c, d, f.x), f.y), mix(mix(e, g, f.x), mix(h, k, f.x), f.y), f.z);
+  }
+
   void main() {
     vec3 N = normalize(vNormalW);
     vec3 S = normalize(uSunDir);
@@ -50,6 +82,32 @@ const EARTH_FRAG = /* glsl */ `
     float rim = pow(1.0 - max(dot(N, V), 0.0), 3.2);
     col += vec3(0.14, 0.34, 0.85) * rim * (0.2 + 0.8 * dayMix) * 0.3;
 
+    if (uImpactFx >= 0.0) {
+      float t = uImpactFx;
+      vec3 ld = normalize(vLocalDir);
+      float ang = acos(clamp(dot(ld, normalize(uImpactAxis)), -1.0, 1.0));
+      float shockR = min(3.14159, 0.03 + t * 0.4);
+      float ringFade = smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(6.4, 7.8, t));
+      float ring = exp(-pow((ang - shockR) / 0.07, 2.0)) * ringFade;
+      float inside = 1.0 - smoothstep(shockR - 0.35, shockR + 0.02, ang);
+      float zone = exp(-ang * 0.85);
+      float n1 = vnoise(ld * 11.0 + vec3(1.7, 9.2, 3.4));
+      float n2 = vnoise(ld * 27.0 + vec3(4.1, 2.3, 8.7));
+      float cracks = 1.0 - smoothstep(0.008, 0.032, abs(n1 - 0.5) + abs(n2 - 0.5) * 0.45);
+      float heat = inside * (1.0 - exp(-t * 1.25)) * (0.16 + 0.32 * exp(-t * 0.15)) * zone;
+      float coolCrust = inside * (1.0 - exp(-t * 1.25)) * (0.14 + 0.5 * exp(-t * 0.35));
+      float crack = cracks * inside * (0.35 + 0.65 * exp(-t * 0.25)) * (0.35 + 0.65 * zone);
+      float core = exp(-pow(ang / (0.1 + t * 0.26), 2.0)) * exp(-t * 1.6);
+      float scar = exp(-ang * 1.6) * smoothstep(0.15, 1.0, t) * (0.35 + 0.65 * exp(-t * 0.04));
+      col = mix(col, col * 0.12 + vec3(0.09, 0.022, 0.008), coolCrust);
+      col = mix(col, col * 0.45 + vec3(0.45, 0.09, 0.015), heat * 0.8);
+      col += vec3(1.0, 0.36, 0.07) * crack * 0.85;
+      col += vec3(1.0, 0.32, 0.06) * scar * 0.55;
+      col += vec3(1.0, 0.56, 0.22) * ring * inside * 1.5;
+      col += vec3(1.0, 0.72, 0.34) * ring * 1.2;
+      col += vec3(1.0, 0.88, 0.70) * core * 2.4;
+    }
+
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -59,14 +117,27 @@ const EARTH_FRAG = /* glsl */ `
 const CLOUD_FRAG = /* glsl */ `
   uniform sampler2D uCloudsMap;
   uniform vec3 uSunDir;
+  uniform vec3 uImpactAxis;
+  uniform float uImpactFx;
   varying vec2 vUv;
   varying vec3 vNormalW;
+  varying vec3 vLocalDir;
   void main() {
     // The texture stores cloud density in alpha (RGB is flat white).
     float density = smoothstep(0.04, 0.55, texture2D(uCloudsMap, vUv).a);
     vec3 N = normalize(vNormalW);
     float lit = smoothstep(-0.12, 0.3, dot(N, normalize(uSunDir)));
     vec3 col = mix(vec3(0.012, 0.018, 0.04), vec3(0.92, 0.93, 0.95), lit);
+    if (uImpactFx >= 0.0) {
+      float t = uImpactFx;
+      float ang = acos(clamp(dot(normalize(vLocalDir), normalize(uImpactAxis)), -1.0, 1.0));
+      float shockR = min(3.14159, 0.03 + t * 0.4);
+      float inside = 1.0 - smoothstep(shockR - 0.3, shockR + 0.12, ang);
+      float heat = inside * (1.0 - exp(-t * 2.0)) * exp(-t * 0.15);
+      float ring = exp(-pow((ang - shockR) / 0.10, 2.0)) * (1.0 - smoothstep(6.2, 7.6, t));
+      density *= 1.0 - 0.8 * inside * smoothstep(0.1, 1.5, t);
+      col = mix(col, vec3(1.0, 0.42, 0.12) * 1.15, clamp(heat * 0.6 + ring * 0.75, 0.0, 1.0));
+    }
     float alpha = density * (0.1 + 0.78 * lit) * 0.9;
     gl_FragColor = vec4(col, alpha);
     #include <tonemapping_fragment>
@@ -101,27 +172,82 @@ const ATMO_FRAG = /* glsl */ `
 const MOON_VERT = /* glsl */ `
   varying vec3 vNormalW;
   varying vec3 vPos;
+  varying vec2 vUv;
   void main() {
     vec4 wp = modelMatrix * vec4(position, 1.0);
     vNormalW = normalize(mat3(modelMatrix) * normal);
     vPos = position;
+    vUv = uv;
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
 const MOON_FRAG = /* glsl */ `
+  uniform sampler2D uMoonMap;
   uniform vec3 uSunDir;
+  uniform float uRoche;
   varying vec3 vNormalW;
   varying vec3 vPos;
+  varying vec2 vUv;
   void main() {
     vec3 N = normalize(vNormalW);
-    float lit = smoothstep(-0.08, 0.45, dot(N, normalize(uSunDir)));
-    float shade = 0.1 + 0.9 * lit;
-    float grain = sin(vPos.x * 11.0 + vPos.y * 7.0) * sin(vPos.z * 9.0 + 1.7) * sin(vPos.y * 13.0);
-    vec3 base = vec3(0.55, 0.57, 0.62) * (0.86 + 0.14 * grain);
-    gl_FragColor = vec4(base * shade, 1.0);
+    float d = dot(N, normalize(uSunDir));
+    float lit = smoothstep(-0.08, 0.45, d);
+    float shade = 0.045 + 1.02 * lit;
+    vec3 base = texture2D(uMoonMap, vUv).rgb;
+    vec3 col = base * shade;
+    if (uRoche > 0.001) {
+      float crack = abs(sin(vPos.x * 13.0 + sin(vPos.y * 9.0)) * sin(vPos.z * 11.0 + vPos.x * 5.0));
+      float glow = smoothstep(0.55, 0.96, 1.0 - crack) * uRoche;
+      col += vec3(1.0, 0.34, 0.07) * glow * (0.55 + 0.45 * (1.0 - lit));
+      col = mix(col, col * vec3(1.15, 0.82, 0.62), uRoche * 0.55);
+    }
+    gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
+  }
+`;
+
+// Additive molten ejecta: CPU-seeded attributes in Earth scene coordinates, animated in the vertex shader.
+const MF_EJECTA_VERT = /* glsl */ `
+  attribute vec3 aVel;
+  attribute float aGrav;
+  attribute float aSize;
+  attribute float aSeed;
+  uniform float uFxTime;
+  uniform float uPixelRatio;
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    float delay = aSeed * 0.22;
+    float t = max(uFxTime - delay, 0.0);
+    vec3 radial = normalize(position);
+    vec3 p = position + aVel * t - radial * aGrav * t * t;
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    gl_Position = projectionMatrix * mv;
+    float dist = max(-mv.z, 0.1);
+    float rad = length(p);
+    float alive = step(0.0, uFxTime - delay) * smoothstep(0.985, 1.03, rad);
+    float temp = exp(-t * (0.32 + aSeed * 0.35));
+    vec3 hot = mix(vec3(1.0, 0.26, 0.04), vec3(1.0, 0.9, 0.72), temp);
+    vColor = hot * (0.65 + 1.9 * temp);
+    vAlpha = alive * (0.35 + 0.65 * temp) * (1.0 - smoothstep(24.0, 42.0, uFxTime - delay));
+    gl_PointSize = aSize * uPixelRatio * (8.0 / dist) * (0.65 + 0.55 * temp);
+    if (vAlpha <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  }
+`;
+
+const MF_EJECTA_FRAG = /* glsl */ `
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    vec2 c = gl_PointCoord - 0.5;
+    float d = length(c);
+    if (d > 0.5) discard;
+    float glow = smoothstep(0.5, 0.0, d);
+    float core = smoothstep(0.16, 0.0, d);
+    vec3 col = vColor * (0.45 * glow + 1.4 * core);
+    gl_FragColor = vec4(col, (glow * 0.55 + core * 0.85) * vAlpha);
   }
 `;
 
@@ -209,6 +335,8 @@ export interface SceneOptions {
 }
 
 const ORBIT_SAMPLES = 240;
+const MF_EJECTA_COUNT = 26000;
+const MOON_TRUE_SCALE = 0.2727 / 0.7;
 
 export class OrbitwatchScene {
   readonly renderer: THREE.WebGLRenderer;
@@ -244,6 +372,37 @@ export class OrbitwatchScene {
   private readonly sandboxFlash: THREE.Sprite;
   private flashLife = 0;
   private readonly moonMesh: THREE.Mesh;
+  private readonly moonMat: THREE.ShaderMaterial;
+  private readonly mfRocks: THREE.InstancedMesh;
+  private readonly mfRockSeeds: Float32Array;
+  private readonly mfSunLight: THREE.DirectionalLight;
+  private readonly _rockMat = new THREE.Matrix4();
+  private readonly _rockPos = new THREE.Vector3();
+  private readonly _rockQuat = new THREE.Quaternion();
+  private readonly _rockEuler = new THREE.Euler();
+  private readonly _rockScale = new THREE.Vector3();
+  private readonly earthMat: THREE.ShaderMaterial;
+  private readonly cloudsMat: THREE.ShaderMaterial;
+  private readonly moonfallGroup = new THREE.Group();
+  private readonly mfFlash: THREE.Sprite;
+  private readonly mfShock: THREE.Sprite;
+  private readonly mfEjectaMat: THREE.ShaderMaterial;
+  private readonly mfEjectaGeo: THREE.BufferGeometry;
+  private readonly mfEjecta: THREE.Points;
+  private readonly mfEjectaPos: Float32Array;
+  private readonly mfEjectaVel: Float32Array;
+  private readonly mfEjectaGrav: Float32Array;
+  private readonly mfEjectaSize: Float32Array;
+  private readonly mfEjectaSeed: Float32Array;
+  private readonly mfEjectaVelAttr: THREE.BufferAttribute;
+  private readonly mfEjectaGravAttr: THREE.BufferAttribute;
+  private readonly mfEjectaSizeAttr: THREE.BufferAttribute;
+  private readonly mfEjectaSeedAttr: THREE.BufferAttribute;
+  private readonly mfEjectaPosAttr: THREE.BufferAttribute;
+  private moonfallActive = false;
+  private sandboxActive = false;
+  private mfShakeAmp = 0;
+  private readonly mfShakeVec = new THREE.Vector3();
 
   private selectedIndex = -1;
   private elapsed = 0;
@@ -296,8 +455,9 @@ export class OrbitwatchScene {
     });
 
     // --- Earth + clouds + atmosphere ---
+    const moonMap = loadTex('moon_1024.jpg', true);
     this.scene.add(this.earthGroup);
-    const earthMat = new THREE.ShaderMaterial({
+    this.earthMat = new THREE.ShaderMaterial({
       vertexShader: EARTH_VERT,
       fragmentShader: EARTH_FRAG,
       uniforms: {
@@ -305,22 +465,30 @@ export class OrbitwatchScene {
         uNightMap: { value: nightMap },
         uSpecMap: { value: specMap },
         uSunDir: { value: this.sunDir },
+        uTideAxis: { value: new THREE.Vector3(1, 0, 0) },
+        uTideAmp: { value: 0 },
+        uImpactAxis: { value: new THREE.Vector3(0, 1, 0) },
+        uImpactFx: { value: -1 },
       },
     });
-    const earthMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64), earthMat);
+    const earthMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64), this.earthMat);
     this.earthGroup.add(earthMesh);
 
-    const cloudsMat = new THREE.ShaderMaterial({
+    this.cloudsMat = new THREE.ShaderMaterial({
       vertexShader: EARTH_VERT,
       fragmentShader: CLOUD_FRAG,
       uniforms: {
         uCloudsMap: { value: cloudsMap },
         uSunDir: { value: this.sunDir },
+        uTideAxis: { value: new THREE.Vector3(1, 0, 0) },
+        uTideAmp: { value: 0 },
+        uImpactAxis: { value: new THREE.Vector3(0, 1, 0) },
+        uImpactFx: { value: -1 },
       },
       transparent: true,
       depthWrite: false,
     });
-    this.cloudsMesh = new THREE.Mesh(new THREE.SphereGeometry(1.0075, 72, 48), cloudsMat);
+    this.cloudsMesh = new THREE.Mesh(new THREE.SphereGeometry(1.0075, 72, 48), this.cloudsMat);
     this.earthGroup.add(this.cloudsMesh);
 
     const atmoMat = new THREE.ShaderMaterial({
@@ -335,13 +503,50 @@ export class OrbitwatchScene {
     const atmoMesh = new THREE.Mesh(new THREE.SphereGeometry(1.06, 64, 48), atmoMat);
     this.scene.add(atmoMesh);
 
-    // Moon: true ephemeris position, exaggerated visual radius (~2.6×) so it reads at orbital distance.
-    this.moonMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.7, 40, 28),
-      new THREE.ShaderMaterial({ vertexShader: MOON_VERT, fragmentShader: MOON_FRAG, uniforms: { uSunDir: { value: this.sunDir } } }),
-    );
+    // Moon: real texture; exaggerated radius in sandbox, true scale (0.2727 Earth radii) in Moonfall.
+    this.moonMat = new THREE.ShaderMaterial({
+      vertexShader: MOON_VERT,
+      fragmentShader: MOON_FRAG,
+      uniforms: {
+        uSunDir: { value: this.sunDir },
+        uMoonMap: { value: moonMap },
+        uRoche: { value: 0 },
+      },
+    });
+    this.moonMesh = new THREE.Mesh(new THREE.SphereGeometry(0.7, 48, 32), this.moonMat);
     this.moonMesh.visible = false;
     this.scene.add(this.moonMesh);
+
+    // Roche-limit breakup chunks (shown instead of the shrinking Moon late in the fall).
+    const rockCount = 64;
+    const rockMat = new THREE.MeshLambertMaterial({ map: moonMap, color: 0xb9b1a4 });
+    this.mfRocks = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), rockMat, rockCount);
+    this.mfRocks.visible = false;
+    this.mfRocks.frustumCulled = false;
+    this.mfRockSeeds = new Float32Array(rockCount * 8);
+    let rockSeed = 0x1b873593;
+    const nextRock = (): number => {
+      rockSeed = (Math.imul(rockSeed, 1664525) + 1013904223) | 0;
+      return (rockSeed >>> 0) / 4294967296;
+    };
+    for (let i = 0; i < rockCount; i++) {
+      const u = nextRock() * 2 - 1;
+      const a = nextRock() * Math.PI * 2;
+      const rr = Math.sqrt(1 - u * u);
+      const o = i * 8;
+      this.mfRockSeeds[o] = Math.cos(a) * rr;
+      this.mfRockSeeds[o + 1] = u;
+      this.mfRockSeeds[o + 2] = Math.sin(a) * rr;
+      this.mfRockSeeds[o + 3] = 0.025 + nextRock() * 0.065;
+      this.mfRockSeeds[o + 4] = nextRock() * 2 - 1;
+      this.mfRockSeeds[o + 5] = nextRock() * 2 - 1;
+      this.mfRockSeeds[o + 6] = nextRock() * 2 - 1;
+      this.mfRockSeeds[o + 7] = nextRock();
+    }
+    this.scene.add(this.mfRocks);
+    this.mfSunLight = new THREE.DirectionalLight(0xfff4e6, 1.8);
+    this.mfSunLight.position.copy(this.sunDir).multiplyScalar(8);
+    this.scene.add(this.mfSunLight);
 
     // --- Stars ---
     this.scene.add(this.buildStars());
@@ -474,6 +679,53 @@ export class OrbitwatchScene {
     this.sandboxSite.visible = false;
     this.earthGroup.add(this.sandboxSite);
 
+    // --- Moonfall impact visuals (hidden until contact) ---
+    this.moonfallGroup.visible = false;
+    this.mfFlash = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: dotTex, color: new THREE.Color('#ffd9a0'), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, depthTest: false, opacity: 0 }),
+    );
+    this.mfFlash.visible = false;
+    this.moonfallGroup.add(this.mfFlash);
+    this.mfShock = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: ringTex, color: new THREE.Color('#ff8a4a'), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, depthTest: false, opacity: 0 }),
+    );
+    this.mfShock.visible = false;
+    this.moonfallGroup.add(this.mfShock);
+    this.mfEjectaPos = new Float32Array(MF_EJECTA_COUNT * 3);
+    this.mfEjectaVel = new Float32Array(MF_EJECTA_COUNT * 3);
+    this.mfEjectaGrav = new Float32Array(MF_EJECTA_COUNT);
+    this.mfEjectaSize = new Float32Array(MF_EJECTA_COUNT);
+    this.mfEjectaSeed = new Float32Array(MF_EJECTA_COUNT);
+    const ejectaGeo = new THREE.BufferGeometry();
+    this.mfEjectaGeo = ejectaGeo;
+    this.mfEjectaPosAttr = new THREE.BufferAttribute(this.mfEjectaPos, 3).setUsage(THREE.DynamicDrawUsage);
+    this.mfEjectaVelAttr = new THREE.BufferAttribute(this.mfEjectaVel, 3).setUsage(THREE.DynamicDrawUsage);
+    this.mfEjectaGravAttr = new THREE.BufferAttribute(this.mfEjectaGrav, 1).setUsage(THREE.DynamicDrawUsage);
+    this.mfEjectaSizeAttr = new THREE.BufferAttribute(this.mfEjectaSize, 1).setUsage(THREE.DynamicDrawUsage);
+    this.mfEjectaSeedAttr = new THREE.BufferAttribute(this.mfEjectaSeed, 1).setUsage(THREE.DynamicDrawUsage);
+    ejectaGeo.setAttribute('position', this.mfEjectaPosAttr);
+    ejectaGeo.setAttribute('aVel', this.mfEjectaVelAttr);
+    ejectaGeo.setAttribute('aGrav', this.mfEjectaGravAttr);
+    ejectaGeo.setAttribute('aSize', this.mfEjectaSizeAttr);
+    ejectaGeo.setAttribute('aSeed', this.mfEjectaSeedAttr);
+    ejectaGeo.setDrawRange(0, 0);
+    this.mfEjectaMat = new THREE.ShaderMaterial({
+      vertexShader: MF_EJECTA_VERT,
+      fragmentShader: MF_EJECTA_FRAG,
+      uniforms: {
+        uFxTime: { value: 0 },
+        uPixelRatio: { value: this.renderer.getPixelRatio() },
+      },
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.mfEjecta = new THREE.Points(ejectaGeo, this.mfEjectaMat);
+    this.mfEjecta.frustumCulled = false;
+    this.mfEjecta.visible = false;
+    this.moonfallGroup.add(this.mfEjecta);
+    this.scene.add(this.moonfallGroup);
+
     // --- Post-processing ---
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
@@ -534,11 +786,13 @@ export class OrbitwatchScene {
     this.camera.updateProjectionMatrix();
     const satMat = this.points.material as THREE.ShaderMaterial;
     satMat.uniforms.uPixelRatio.value = ratio;
+    this.mfEjectaMat.uniforms.uPixelRatio.value = ratio;
   }
 
   setSky(gmst: number, sunScene: [number, number, number]): void {
     this.earthGroup.rotation.y = gmst;
     this.sunDir.set(sunScene[0], sunScene[1], sunScene[2]).normalize();
+    this.mfSunLight.position.copy(this.sunDir).multiplyScalar(8);
   }
 
   updatePositions(buffer: Float32Array): void {
@@ -605,13 +859,260 @@ export class OrbitwatchScene {
   }
 
   setSandboxActive(on: boolean): void {
+    this.sandboxActive = on;
     this.sandboxGroup.visible = on;
-    this.moonMesh.visible = on;
     if (!on) this.sandboxSite.visible = false;
+    this.moonMesh.visible = this.moonfallActive || on;
+    this.moonMesh.scale.setScalar(this.moonfallActive ? MOON_TRUE_SCALE : 1);
+    if (!on && !this.moonfallActive) this.moonMat.uniforms.uRoche.value = 0;
   }
 
   setMoonPosition(x: number, y: number, z: number): void {
     this.moonMesh.position.set(x, y, z);
+  }
+
+  setMoonfallActive(on: boolean): void {
+    this.moonfallActive = on;
+    this.points.visible = !on;
+    if (on) {
+      this.observerMarker.visible = false;
+      this.selMarker.visible = false;
+      this.orbitLine.visible = false;
+      this.groundLine.visible = false;
+      this.groundDot.visible = false;
+      this.cloudsMesh.rotation.y = 0;
+      this.moonMesh.visible = true;
+      this.moonMesh.scale.setScalar(MOON_TRUE_SCALE);
+      this.moonMat.uniforms.uRoche.value = 0;
+    } else {
+      this.observerMarker.visible = true;
+      this.moonMesh.visible = this.sandboxActive;
+      this.moonMesh.scale.setScalar(1);
+      this.cloudsMesh.rotation.y = this.elapsed * 0.0035;
+      this.resetMoonfallFx();
+    }
+  }
+
+  setMoonfallMoon(x: number, y: number, z: number, visible: boolean, roche: number): void {
+    const p = Math.max(0, Math.min(1, roche));
+    this.moonMesh.position.set(x, y, z);
+    const showMoon = this.moonfallActive && visible && p < 0.35;
+    this.moonMesh.visible = showMoon;
+    this.moonMat.uniforms.uRoche.value = Math.min(1, p / 0.35);
+    if (showMoon) this.moonMesh.scale.setScalar(MOON_TRUE_SCALE * (1 - p * 0.65));
+    const showRocks = this.moonfallActive && visible && p >= 0.12;
+    this.mfRocks.visible = showRocks;
+    if (!showRocks) return;
+    const spread = (p - 0.12) / 0.88;
+    const mlen = Math.hypot(x, y, z) || 1;
+    const ex = -x / mlen;
+    const ey = -y / mlen;
+    const ez = -z / mlen;
+    const rockCount = this.mfRockSeeds.length / 8;
+    const t = this.elapsed;
+    for (let i = 0; i < rockCount; i++) {
+      const o = i * 8;
+      const dx = this.mfRockSeeds[o];
+      const dy = this.mfRockSeeds[o + 1];
+      const dz = this.mfRockSeeds[o + 2];
+      const size = this.mfRockSeeds[o + 3];
+      const ax = this.mfRockSeeds[o + 4];
+      const ay = this.mfRockSeeds[o + 5];
+      const az = this.mfRockSeeds[o + 6];
+      const phase = this.mfRockSeeds[o + 7];
+      const radius = 0.04 + spread * (0.22 + phase * 0.55);
+      const stream = spread * spread * 0.28 * (0.5 + phase);
+      this._rockPos.set(x + dx * radius + ex * stream, y + dy * radius + ey * stream, z + dz * radius + ez * stream);
+      this._rockEuler.set(ax * t * 0.35, ay * t * 0.3, az * t * 0.25);
+      this._rockQuat.setFromEuler(this._rockEuler);
+      const s = size * (1 - spread * 0.25);
+      this._rockScale.set(s * (0.8 + phase * 0.5), s, s * (1.2 - phase * 0.4));
+      this._rockMat.compose(this._rockPos, this._rockQuat, this._rockScale);
+      this.mfRocks.setMatrixAt(i, this._rockMat);
+    }
+    this.mfRocks.instanceMatrix.needsUpdate = true;
+  }
+
+  setMoonfallTide(moonX: number, moonY: number, moonZ: number, amp: number): void {
+    const len = Math.hypot(moonX, moonY, moonZ);
+    let lx = 1;
+    let ly = 0;
+    let lz = 0;
+    if (len > 1e-9) {
+      const wx = moonX / len;
+      const wy = moonY / len;
+      const wz = moonZ / len;
+      const th = this.earthGroup.rotation.y;
+      const c = Math.cos(th);
+      const s = Math.sin(th);
+      lx = wx * c - wz * s;
+      ly = wy;
+      lz = wx * s + wz * c;
+    }
+    for (const mat of [this.earthMat, this.cloudsMat]) {
+      mat.uniforms.uTideAxis.value.set(lx, ly, lz);
+      mat.uniforms.uTideAmp.value = amp;
+    }
+  }
+
+  resetMoonfallFx(): void {
+    for (const mat of [this.earthMat, this.cloudsMat]) {
+      mat.uniforms.uTideAmp.value = 0;
+      mat.uniforms.uImpactFx.value = -1;
+    }
+    this.moonMat.uniforms.uRoche.value = 0;
+    this.mfRocks.visible = false;
+    this.moonfallGroup.visible = false;
+    this.mfFlash.visible = false;
+    this.mfShock.visible = false;
+    this.mfEjecta.visible = false;
+    this.mfEjectaGeo.setDrawRange(0, 0);
+    this.mfShakeAmp = 0;
+  }
+
+  startMoonfallImpact(ix: number, iy: number, iz: number): void {
+    const len = Math.hypot(ix, iy, iz) || 1;
+    const nx = ix / len;
+    const ny = iy / len;
+    const nz = iz / len;
+    const th = this.earthGroup.rotation.y;
+    const c = Math.cos(th);
+    const s = Math.sin(th);
+    const lx = nx * c - nz * s;
+    const ly = ny;
+    const lz = nx * s + nz * c;
+    for (const mat of [this.earthMat, this.cloudsMat]) {
+      mat.uniforms.uImpactAxis.value.set(lx, ly, lz);
+      mat.uniforms.uImpactFx.value = 0;
+    }
+    this.spawnMoonfallEjecta(nx, ny, nz);
+    this.moonfallGroup.visible = true;
+    this.mfEjecta.visible = true;
+    this.mfEjectaMat.uniforms.uFxTime.value = 0;
+    this.mfFlash.visible = true;
+    this.mfFlash.position.set(nx * 1.03, ny * 1.03, nz * 1.03);
+    this.mfFlash.material.opacity = 1;
+    this.mfFlash.scale.set(1.1, 1.1, 1);
+    this.mfShock.visible = true;
+    this.mfShock.position.set(nx * 1.02, ny * 1.02, nz * 1.02);
+    this.mfShock.material.opacity = 0.95;
+    this.mfShock.scale.set(0.5, 0.5, 1);
+    this.mfShakeAmp = 0.22;
+  }
+
+  updateMoonfallFx(t: number): void {
+    if (!this.moonfallActive) return;
+    this.earthMat.uniforms.uImpactFx.value = t;
+    this.cloudsMat.uniforms.uImpactFx.value = t;
+    this.mfEjectaMat.uniforms.uFxTime.value = t;
+    const fade = Math.exp(-t * 3.0);
+    this.mfFlash.material.opacity = Math.max(0, fade);
+    const fs = 0.45 + t * 1.5;
+    this.mfFlash.scale.set(fs, fs, 1);
+    this.mfFlash.visible = t < 2.4 && fade > 0.01;
+    const ringA = Math.exp(-t * 0.62) * Math.min(1, t * 5);
+    this.mfShock.material.opacity = Math.max(0, ringA * 0.42);
+    const rs = 0.35 + t * 1.15;
+    this.mfShock.scale.set(rs, rs, 1);
+    this.mfShock.visible = t < 8 && ringA > 0.01;
+    this.mfEjecta.visible = t < 42;
+  }
+
+  private spawnMoonfallEjecta(nx: number, ny: number, nz: number): void {
+    const upX = Math.abs(ny) < 0.9 ? 0 : 1;
+    const upY = Math.abs(ny) < 0.9 ? 1 : 0;
+    const upZ = 0;
+    // t1 = normalize(up x n), t2 = n x t1
+    let t1x = upY * nz - upZ * ny;
+    let t1y = upZ * nx - upX * nz;
+    let t1z = upX * ny - upY * nx;
+    const l1 = Math.hypot(t1x, t1y, t1z) || 1;
+    t1x /= l1;
+    t1y /= l1;
+    t1z /= l1;
+    const t2x = ny * t1z - nz * t1y;
+    const t2y = nz * t1x - nx * t1z;
+    const t2z = nx * t1y - ny * t1x;
+    let seed = 0x5f3759df;
+    const rnd = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+      return (seed >>> 0) / 4294967296;
+    };
+    for (let i = 0; i < MF_EJECTA_COUNT; i++) {
+      const ang = Math.sqrt(rnd()) * 0.36;
+      const phi = rnd() * Math.PI * 2;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const cp = Math.cos(phi);
+      const sp = Math.sin(phi);
+      const tx = t1x * cp + t2x * sp;
+      const ty = t1y * cp + t2y * sp;
+      const tz = t1z * cp + t2z * sp;
+      const dx = nx * ca + tx * sa;
+      const dy = ny * ca + ty * sa;
+      const dz = nz * ca + tz * sa;
+      const r0 = 0.997 + rnd() * 0.02;
+      const o = i * 3;
+      this.mfEjectaPos[o] = dx * r0;
+      this.mfEjectaPos[o + 1] = dy * r0;
+      this.mfEjectaPos[o + 2] = dz * r0;
+
+      const kind = rnd();
+      const phi2 = rnd() * Math.PI * 2;
+      const c2 = Math.cos(phi2);
+      const s2 = Math.sin(phi2);
+      const lx = t1x * c2 + t2x * s2;
+      const ly = t1y * c2 + t2y * s2;
+      const lz = t1z * c2 + t2z * s2;
+      let vx: number;
+      let vy: number;
+      let vz: number;
+      let speed: number;
+      let grav: number;
+      let size: number;
+      if (kind < 0.55) {
+        const a = 0.35 + rnd() * 0.55;
+        const b = 0.35 + rnd() * 0.85;
+        const c = 0.55 + rnd() * 1.2;
+        vx = dx * a + nx * c + lx * b;
+        vy = dy * a + ny * c + ly * b;
+        vz = dz * a + nz * c + lz * b;
+        speed = 0.35 + Math.pow(rnd(), 1.7) * 1.55;
+        grav = 0.01 + rnd() * 0.05;
+        size = 0.7 + rnd() * 2.0;
+      } else if (kind < 0.82) {
+        const a = 0.3 + rnd() * 0.45;
+        const b = 0.45 + rnd() * 0.75;
+        const c = 0.08 + rnd() * 0.3;
+        vx = dx * a + nx * c + lx * b;
+        vy = dy * a + ny * c + ly * b;
+        vz = dz * a + nz * c + lz * b;
+        speed = 0.18 + rnd() * 0.5;
+        grav = 0.05 + rnd() * 0.14;
+        size = 0.8 + rnd() * 1.5;
+      } else {
+        const b = rnd() * 0.35;
+        vx = lx + nx * 0.15 + tx * b;
+        vy = ly + ny * 0.15 + ty * b;
+        vz = lz + nz * 0.15 + tz * b;
+        speed = 0.55 + rnd() * 0.55;
+        grav = 0.06 + rnd() * 0.12;
+        size = 0.6 + rnd() * 1.1;
+      }
+      const inv = speed / (Math.hypot(vx, vy, vz) || 1);
+      this.mfEjectaVel[o] = vx * inv;
+      this.mfEjectaVel[o + 1] = vy * inv;
+      this.mfEjectaVel[o + 2] = vz * inv;
+      this.mfEjectaGrav[i] = grav;
+      this.mfEjectaSize[i] = size;
+      this.mfEjectaSeed[i] = rnd();
+    }
+    this.mfEjectaPosAttr.needsUpdate = true;
+    this.mfEjectaVelAttr.needsUpdate = true;
+    this.mfEjectaGravAttr.needsUpdate = true;
+    this.mfEjectaSizeAttr.needsUpdate = true;
+    this.mfEjectaSeedAttr.needsUpdate = true;
+    this.mfEjectaGeo.setDrawRange(0, MF_EJECTA_COUNT);
   }
 
   focusOnOrigin(): void {
@@ -783,7 +1284,7 @@ export class OrbitwatchScene {
 
   render(dt: number): void {
     this.elapsed += dt;
-    this.cloudsMesh.rotation.y = this.elapsed * 0.0035;
+    if (!this.moonfallActive) this.cloudsMesh.rotation.y = this.elapsed * 0.0035;
     const pulse = 1 + 0.16 * Math.sin(this.elapsed * 3.2);
     this.selMarker.scale.set(0.085 * pulse, 0.085 * pulse, 1);
     this.groundDot.scale.set(0.05 * pulse, 0.05 * pulse, 1);
@@ -804,7 +1305,22 @@ export class OrbitwatchScene {
       this.sandboxFlash.material.opacity = this.flashLife;
       this.sandboxFlash.visible = this.flashLife > 0;
     }
+    this.camera.position.sub(this.mfShakeVec);
     this.controls.update();
+    if (this.mfShakeAmp > 0.0005) {
+      const t = this.elapsed;
+      const a = this.mfShakeAmp;
+      this.mfShakeVec.set(
+        (Math.sin(t * 97.0) * 0.55 + Math.sin(t * 59.0 + 1.1) * 0.45) * a,
+        (Math.sin(t * 83.0 + 0.7) * 0.7 + Math.sin(t * 43.0 + 2.2) * 0.3) * a,
+        Math.sin(t * 71.0 + 2.0) * 0.5 * a,
+      );
+      this.camera.position.add(this.mfShakeVec);
+      this.mfShakeAmp *= Math.exp(-dt * 1.65);
+    } else {
+      this.mfShakeAmp = 0;
+      this.mfShakeVec.set(0, 0, 0);
+    }
     this.composer.render();
   }
 }

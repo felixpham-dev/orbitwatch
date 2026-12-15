@@ -35,6 +35,7 @@
             <div class="mode-switch" role="group" aria-label="View mode">
               <button id="mode-live" class="mode-btn active" type="button" aria-pressed="true">Live</button>
               <button id="mode-sandbox" class="mode-btn" type="button" aria-pressed="false">Sandbox</button>
+              <button id="mode-moonfall" class="mode-btn" type="button" aria-pressed="false">Moonfall</button>
             </div>
           </div>
           <div class="brand-sub" id="brand-sub">Live orbital traffic · SGP4</div>
@@ -123,6 +124,32 @@
             <div id="sb-target-current" class="sb-target-current">No target</div>
           </div>
         </section>
+
+        <section id="mf-left" class="mf-left" hidden aria-label="Moonfall controls">
+          <div class="mf-topline">
+            <span class="mf-era">Hypothetical scenario</span>
+            <span id="mf-phase" class="mf-phase">Real orbit</span>
+          </div>
+          <p class="sb-note" id="mf-blurb">Real Moon ephemeris at this moment. A hypothetical retrograde brake (<b id="mf-dv">—</b>) drops it onto an Earth-impacting transfer orbit. Orbital mechanics, tides and impact site are calculated; collision visuals are illustrative.</p>
+          <div class="mf-hero">
+            <div class="mf-hero-label" id="mf-countdown-label">Real lunar state · now</div>
+            <div class="mf-countdown" id="mf-countdown">—</div>
+            <div class="mf-hero-sub" id="mf-hero-sub">Waiting for brake</div>
+            <div class="mf-tide-row"><span>Equilibrium tide · sublunar point</span><b id="mf-tide">—</b></div>
+            <div class="mf-tide-track"><i id="mf-tide-bar"></i></div>
+          </div>
+          <div class="mf-btn-row">
+            <button id="mf-brake" class="sb-btn mf-btn-primary" type="button">Brake Moon &amp; drop</button>
+            <button id="mf-restart" class="sb-btn sb-btn-ghost" type="button">Reset</button>
+          </div>
+          <div class="mf-playrow">
+            <button id="mf-play" class="play-btn mf-play" type="button" aria-label="Play simulation" disabled>▶</button>
+            <div id="mf-speeds" class="mf-speeds" role="group" aria-label="Moonfall simulation speed"></div>
+            <button id="mf-camera" class="ghost-btn active" type="button" aria-pressed="true" title="Toggle automatic cinematic camera">Auto cam</button>
+          </div>
+          <div id="mf-stats" class="mf-stats"></div>
+          <p class="sb-note" id="mf-note">Speed <b>Auto</b> compresses the five-day fall and slows into the final approach. Drag the globe to take over the camera; press <b>Auto cam</b> to resume cinematic framing.</p>
+        </section>
       </aside>
 
       <div id="timebar" class="panel" role="group" aria-label="Time controls">
@@ -174,9 +201,36 @@
             <p class="sb-note">Two-body Kepler segments around spherical Earth and Moon, patched at the Moon's sphere of influence. Plan a burn at a maneuver node, warp to it and execute — Δv comes from a finite budget. No atmosphere, staging or drag.</p>
           </div>
         </div>
+        <div id="mf-panel" class="mf-panel" hidden>
+          <div class="details-head">
+            <div class="details-title">
+              <h2>Moonfall</h2>
+              <div class="sel-tags"><span class="tag mf-tag">Hypothetical impact</span><span class="tag mf-tag">Two-body · real ephemeris</span></div>
+            </div>
+          </div>
+          <div class="mf-panel-block">
+            <div class="section-head"><span class="eyebrow">Timeline</span><span class="hint">computed</span></div>
+            <ol class="mf-timeline" id="mf-timeline">
+              <li data-mf-phase="real"><span>01</span><div><b>Real orbit</b><small>Current geocentric lunar state</small></div></li>
+              <li data-mf-phase="fall"><span>02</span><div><b>Transfer fall</b><small>Two-body Earth–Moon orbit, ~5 days</small></div></li>
+              <li data-mf-phase="roche"><span>03</span><div><b>Roche limit</b><small>18,400 km — Moon starts to come apart</small></div></li>
+              <li data-mf-phase="impact"><span>04</span><div><b>Contact</b><small>Moon meets Earth–Moon contact radius</small></div></li>
+              <li data-mf-phase="aftermath"><span>05</span><div><b>Aftermath</b><small>Shockwave, molten crust, ejecta (illustrative)</small></div></li>
+            </ol>
+          </div>
+          <div class="mf-panel-block">
+            <div class="section-head"><span class="eyebrow">Computed</span><span class="hint">live</span></div>
+            <div id="mf-metrics" class="stats mf-metrics"></div>
+          </div>
+          <div class="mf-panel-block">
+            <div class="section-head"><span class="eyebrow">What is real</span><span class="hint">honest notes</span></div>
+            <p class="sb-note">Real lunar ephemeris (Brown lunar theory via Astronomy Engine), true-equator-of-date frame, Earth GMST. Fall trajectory, contact time, impact speed, impact coordinates and equilibrium tide come from two-body gravity and a tidal scaling law.</p>
+            <p class="sb-note">Illustrative: the brake itself is impossible in nature; tidal bulge is exaggerated ×120 for visibility; Roche breakup is qualitative; impact flash, shockwave, heat and ejecta are a stylised visualization, not a hydrocode simulation.</p>
+          </div>
+        </div>
       </aside>
 
-      <div id="attribution">SGP4 · satellite.js — catalog CelesTrak GP — imagery NASA / three.js</div>
+      <div id="attribution">SGP4 · satellite.js — catalog CelesTrak GP — Moon: Astronomy Engine — imagery NASA / three.js</div>
       <div id="tooltip" hidden></div>
       <div id="sat-label" hidden><i></i><span></span></div>
       <div id="sb-modal" class="sb-modal" hidden role="dialog" aria-modal="true" aria-labelledby="sb-modal-title">
