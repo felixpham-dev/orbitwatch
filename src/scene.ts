@@ -205,6 +205,11 @@ export class OrbitwatchScene {
   private readonly groundDot: THREE.Sprite;
   private readonly selMarker: THREE.Sprite;
   private readonly observerMarker: THREE.Sprite;
+  private readonly sandboxGroup: THREE.Group;
+  private readonly sandboxOrbitAttr: THREE.BufferAttribute;
+  private readonly sandboxVessel: THREE.Sprite;
+  private readonly sandboxVesselDot: THREE.Sprite;
+  private readonly sandboxSite: THREE.Sprite;
 
   private selectedIndex = -1;
   private elapsed = 0;
@@ -230,7 +235,7 @@ export class OrbitwatchScene {
     this.controls.dampingFactor = 0.07;
     this.controls.enablePan = false;
     this.controls.minDistance = 1.28;
-    this.controls.maxDistance = 16;
+    this.controls.maxDistance = 40;
     this.controls.rotateSpeed = 0.45;
     this.controls.zoomSpeed = 0.65;
     this.controls.target.set(0, 0, 0);
@@ -370,6 +375,35 @@ export class OrbitwatchScene {
     this.observerMarker.visible = false;
     this.earthGroup.add(this.observerMarker);
 
+    // --- Sandbox visuals (hidden until sandbox mode) ---
+    this.sandboxGroup = new THREE.Group();
+    this.sandboxGroup.visible = false;
+    const sbOrbitGeo = new THREE.BufferGeometry();
+    this.sandboxOrbitAttr = new THREE.BufferAttribute(new Float32Array(ORBIT_SAMPLES * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    sbOrbitGeo.setAttribute('position', this.sandboxOrbitAttr);
+    const sbOrbit = new THREE.Line(
+      sbOrbitGeo,
+      new THREE.LineBasicMaterial({ color: 0xffc857, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    sbOrbit.frustumCulled = false;
+    this.sandboxGroup.add(sbOrbit);
+    this.sandboxVessel = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: ringTex, color: new THREE.Color('#ffe3a0'), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
+    );
+    this.sandboxVessel.scale.set(0.09, 0.09, 1);
+    this.sandboxVesselDot = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: dotTex, color: new THREE.Color('#fff6de'), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
+    );
+    this.sandboxVesselDot.scale.set(0.055, 0.055, 1);
+    this.sandboxGroup.add(this.sandboxVessel, this.sandboxVesselDot);
+    this.scene.add(this.sandboxGroup);
+    this.sandboxSite = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: ringTex, color: new THREE.Color('#ffc857'), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
+    );
+    this.sandboxSite.scale.set(0.075, 0.075, 1);
+    this.sandboxSite.visible = false;
+    this.earthGroup.add(this.sandboxSite);
+
     // --- Post-processing ---
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
@@ -500,6 +534,31 @@ export class OrbitwatchScene {
     this.observerMarker.visible = true;
   }
 
+  setSandboxActive(on: boolean): void {
+    this.sandboxGroup.visible = on;
+    if (!on) this.sandboxSite.visible = false;
+  }
+
+  setSandboxVessel(x: number, y: number, z: number): void {
+    this.sandboxVessel.position.set(x, y, z);
+    this.sandboxVesselDot.position.set(x, y, z);
+  }
+
+  setSandboxOrbit(positions: Float32Array): void {
+    (this.sandboxOrbitAttr.array as Float32Array).set(positions);
+    this.sandboxOrbitAttr.needsUpdate = true;
+  }
+
+  setSandboxSite(lat: number | null, lon: number | null): void {
+    if (lat === null || lon === null) {
+      this.sandboxSite.visible = false;
+      return;
+    }
+    const p = latLonToEarthLocal(lat, lon, 1.012);
+    this.sandboxSite.position.set(p[0], p[1], p[2]);
+    this.sandboxSite.visible = true;
+  }
+
   private occluded(px: number, py: number, pz: number): boolean {
     const c = this.camera.position;
     const dx = px - c.x;
@@ -604,6 +663,11 @@ export class OrbitwatchScene {
     this.groundDot.scale.set(0.05 * pulse, 0.05 * pulse, 1);
     const op = 1 + 0.14 * Math.sin(this.elapsed * 2.1);
     this.observerMarker.scale.set(0.07 * op, 0.07 * op, 1);
+    if (this.sandboxGroup.visible) {
+      const sp = 1 + 0.16 * Math.sin(this.elapsed * 3.6);
+      this.sandboxVessel.scale.set(0.09 * sp, 0.09 * sp, 1);
+      this.sandboxSite.scale.set(0.075 * sp, 0.075 * sp, 1);
+    }
     this.controls.update();
     this.composer.render();
   }

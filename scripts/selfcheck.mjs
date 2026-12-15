@@ -20,6 +20,16 @@ import {
 } from '../src/lib/orbitMath.ts';
 import { categorize, CATS } from '../src/lib/categories.ts';
 import { parseShareParams, buildShareQuery } from '../src/lib/shareState.ts';
+import {
+  MU_EARTH,
+  R_EARTH,
+  rvFromElements,
+  elementsFromRV,
+  elementsFromAltitudes,
+  propagate,
+  j2Rates,
+  sampleConic,
+} from '../src/sandbox/physics.ts';
 
 let checks = 0;
 const ok = (cond, msg) => {
@@ -176,6 +186,115 @@ ok(snap.sats.length > 5_000, `catalog has satellites (${snap.sats.length})`);
     buildShareQuery({ satNorad: null, lat: 1.23456, lon: -2.5, tMs: null, speed: null }) === 'lat=1.2346&lon=-2.5',
     'build trims params and rounds lat/lon',
   );
+}
+
+// 8. ORBITAL Sandbox physics: elements <-> state, Kepler propagation, J2 rates, conic sampling
+{
+  const len3 = (p) => Math.hypot(p.x, p.y, p.z);
+  const close = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol * Math.max(1, Math.abs(a), Math.abs(b));
+  const energy = (st) => (st.v.x ** 2 + st.v.y ** 2 + st.v.z ** 2) / 2 - MU_EARTH / len3(st.r);
+  const angMom = (st) => {
+    const { r, v } = st;
+    return Math.hypot(r.y * v.z - r.z * v.y, r.z * v.x - r.x * v.z, r.x * v.y - r.y * v.x);
+  };
+  const vecClose = (st1, st2, tol = 1e-6) =>
+    close(st1.r.x, st2.r.x, tol) && close(st1.r.y, st2.r.y, tol) && close(st1.r.z, st2.r.z, tol) &&
+    close(st1.v.x, st2.v.x, tol) && close(st1.v.y, st2.v.y, tol) && close(st1.v.z, st2.v.z, tol);
+
+  const cases = [
+    { a: 7000, e: 0.001, i: 51.6 * DEG, raan: 40 * DEG, argp: 120 * DEG, nu: 30 * DEG },
+    { a: 12000, e: 0.3, i: 98 * DEG, raan: 200 * DEG, argp: 45 * DEG, nu: 300 * DEG },
+    { a: 24464, e: 0.72, i: 28.5 * DEG, raan: 10 * DEG, argp: 270 * DEG, nu: 170 * DEG },
+    { a: 10000, e: 0.1, i: 135 * DEG, raan: 300 * DEG, argp: 10 * DEG, nu: 250 * DEG },
+    { a: 7000, e: 0, i: 0, raan: 0, argp: 0, nu: 123 * DEG },
+  ];
+  for (const el of cases) {
+    const st = rvFromElements(el);
+    const back = elementsFromRV(st);
+    ok(close(back.e, el.e, 1e-6), `elements round-trip e (i=${(el.i / DEG).toFixed(0)})`);
+    ok(close(back.i, el.i, 1e-7), 'elements round-trip inclination');
+    ok(close(back.a, el.a, 1e-6), 'elements round-trip semi-major axis');
+    ok(vecClose(rvFromElements(back), st, 1e-6), 'elements -> state round-trip');
+  }
+
+  const circ = { r: { x: 7000, y: 0, z: 0 }, v: { x: 0, y: Math.sqrt(MU_EARTH / 7000), z: 0 } };
+  const period = 2 * Math.PI * Math.sqrt(7000 ** 3 / MU_EARTH);
+  const circE0 = energy(circ);
+  const circH0 = angMom(circ);
+  const circFull = propagate(circ, period);
+  ok(vecClose(circFull, circ, 1e-6), 'circular orbit returns after one period');
+  const circQ = propagate(circ, period / 4);
+  ok(close(energy(circQ), circE0, 1e-9), 'circular energy conserved');
+  ok(close(angMom(circQ), circH0, 1e-9), 'circular angular momentum conserved');
+  ok(circQ.r.x < 100 && circQ.r.y > 6000, 'quarter period moves 90 degrees along velocity');
+  ok(vecClose(propagate(circQ, -period / 4), circ, 1e-6), 'negative dt propagates backwards');
+
+  const ell = { a: 10000, e: 0.3, i: 0.7, raan: 1.1, argp: 2.2, nu: 0.4 };
+  const ellState = rvFromElements(ell);
+  const ellPeriod = 2 * Math.PI * Math.sqrt(ell.a ** 3 / MU_EARTH);
+  const ellT = propagate(ellState, ellPeriod * 0.37);
+  ok(close(energy(ellT), energy(ellState), 1e-8), 'elliptic energy conserved');
+  ok(close(angMom(ellT), angMom(ellState), 1e-8), 'elliptic angular momentum conserved');
+  ok(vecClose(propagate(ellState, ellPeriod), ellState, 1e-6), 'elliptic orbit returns after one period');
+  const ellNear = propagate(ellState, 10);
+  const dr = { x: ellNear.r.x - ellState.r.x, y: ellNear.r.y - ellState.r.y, z: ellNear.r.z - ellState.r.z };
+  ok(dr.x * ellState.v.x + dr.y * ellState.v.y + dr.z * ellState.v.z > 0, 'small dt moves along velocity');
+
+  const hyper = { r: { x: 7000, y: 0, z: 0 }, v: { x: 0, y: 12, z: 0 } };
+  const hyper1 = propagate(hyper, 3600);
+  ok(energy(hyper1) > 0 && close(energy(hyper1), energy(hyper), 1e-8), 'hyperbolic energy conserved');
+  ok(len3(hyper1.r) > 20000 && Number.isFinite(hyper1.r.x), 'hyperbolic orbit recedes');
+  const hyper2 = propagate(hyper1, 3600);
+  const hyperDirect = propagate(hyper, 7200);
+  ok(vecClose(hyper2, hyperDirect, 1e-5), 'hyperbolic propagation composes');
+  const hyperEl = elementsFromRV(hyper);
+  ok(hyperEl.e > 1 && hyperEl.a < 0, 'hyperbolic elements have e > 1 and a < 0');
+
+  const parabol = { r: { x: 7000, y: 0, z: 0 }, v: { x: 0, y: Math.sqrt((2 * MU_EARTH) / 7000), z: 0 } };
+  const parabT = propagate(parabol, 900);
+  ok(Number.isFinite(parabT.r.y) && len3(parabT.r) > 7000, 'parabolic propagation stays finite and recedes');
+
+  const altCirc = elementsFromAltitudes(400, 400, 51.6 * DEG, 0, 0, 0);
+  ok(close(altCirc.a, R_EARTH + 400, 1e-12) && altCirc.e === 0, 'elementsFromAltitudes circular');
+  const altEll = elementsFromAltitudes(400, 35786, 28.5 * DEG, 1, 2, 3);
+  const rp = altEll.a * (1 - altEll.e) - R_EARTH;
+  const ra = altEll.a * (1 + altEll.e) - R_EARTH;
+  ok(close(rp, 400, 1e-9) && close(ra, 35786, 1e-9), 'elementsFromAltitudes perigee/apogee');
+  ok(elementsFromAltitudes(500, 300, 0, 0, 0, 0).e === 0, 'apogee below perigee clamps to circular');
+
+  const sso = j2Rates(7078, 0, 98 * DEG);
+  const ssoDegDay = (sso.raanDot * 86400) / DEG;
+  ok(ssoDegDay > 0.8 && ssoDegDay < 1.15, `SSO J2 RAAN drift ~+0.99 deg/day (${ssoDegDay.toFixed(3)})`);
+  ok(j2Rates(6771, 0, 51.6 * DEG).raanDot < 0, 'prograde J2 RAAN drifts west');
+  ok(j2Rates(7000, 0, 0).argpDot > 0 && j2Rates(7000, 0, 90 * DEG).argpDot < 0, 'J2 argp drift flips across critical inclination');
+  const crit = Math.acos(Math.sqrt(0.2));
+  ok(Math.abs(j2Rates(7000, 0, crit).argpDot) < 1e-12, 'J2 argp rate vanishes at 63.4 deg');
+  ok(j2Rates(7000, 0, 51.6 * DEG).meanAnomalyDot > 0, 'J2 mean motion positive');
+
+  const conicPts = sampleConic(ellState, 240);
+  ok(conicPts.length === 720, 'conic sample length');
+  let minR = Infinity;
+  let maxR = -Infinity;
+  for (let k = 0; k < 240; k++) {
+    const rr = Math.hypot(conicPts[k * 3], conicPts[k * 3 + 1], conicPts[k * 3 + 2]);
+    if (rr < minR) minR = rr;
+    if (rr > maxR) maxR = rr;
+  }
+  ok(close(minR, 7000, 0.01), `conic sample reaches perigee (${minR.toFixed(1)})`);
+  ok(close(maxR, 13000, 0.01), `conic sample reaches apogee (${maxR.toFixed(1)})`);
+  ok(
+    Math.abs(conicPts[0] - conicPts[717]) < 0.05 && Math.abs(conicPts[1] - conicPts[718]) < 0.05,
+    'elliptic conic sample closes',
+  );
+  const circPts = sampleConic(circ, 120);
+  let circMin = Infinity;
+  let circMax = 0;
+  for (let k = 0; k < 120; k++) {
+    const rr = Math.hypot(circPts[k * 3], circPts[k * 3 + 1], circPts[k * 3 + 2]);
+    circMin = Math.min(circMin, rr);
+    circMax = Math.max(circMax, rr);
+  }
+  ok(close(circMin, 7000, 1e-4) && close(circMax, 7000, 1e-4), 'circular conic sample stays on circle');
 }
 
 console.log(`selfcheck passed: ${checks} assertions, ${snap.sats.length} satellites, snapshot ${snap.generatedAt}`);

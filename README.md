@@ -16,6 +16,7 @@ No backend, no database, no API keys. It is a static site that runs entirely in 
 - **Inspect anything** — click a point (or search / pick a row) for live altitude, speed, sub-point, period, apogee/perigee, the real ECI orbit trace and ground track.
 - **Over me** — set your latitude/longitude, use browser geolocation, or click **⌖ Pick** then the globe: live list of satellites above your horizon with elevation, compass bearing and range, plus the next 24 h passes (≥ 5°) for the selected satellite. Passes where the satellite is sunlit while your sky is dark (sun below −6°) are highlighted **Visible**.
 - **Shareable views** — the Share button copies a link encoding the selected satellite, observer location, paused time and speed; state still lives in the browser, and your location is stored in `localStorage` only.
+- **ORBITAL Sandbox (preview)** — switch **LIVE → SANDBOX** to fly a demo vessel on a two-body Kepler orbit: pick a launch site for a due-east 400 km insertion, or shape the conic with the orbit editor (perigee, apogee, inclination, RAAN, argument of perigee, true anomaly) and scrub time to watch it move. Telemetry shows live altitude, speed, perigee/apogee, eccentricity, inclination, RAAN and period. Simplified physics: no atmosphere, staging or drag; manoeuvre burns, targets and challenges arrive in later phases (`docs/PLAN.md` Phase B).
 
 ## Quick start
 

@@ -3,8 +3,19 @@ import { Color } from 'three';
 import * as satellite from 'satellite.js';
 import { OrbitwatchScene } from './scene.ts';
 import { CATS, CAT_META, categorize } from './lib/categories.ts';
-import { compass16, eciToScene, formatDuration, sunEciDirection } from './lib/orbitMath.ts';
+import { DEG, compass16, eciToScene, formatDuration, sunEciDirection } from './lib/orbitMath.ts';
 import { buildShareQuery, parseShareParams } from './lib/shareState.ts';
+import {
+  MU_EARTH,
+  R_EARTH,
+  elementsFromAltitudes,
+  elementsFromRV,
+  propagate,
+  rvFromElements,
+  sampleConic,
+  type Elements,
+  type State,
+} from './sandbox/physics.ts';
 import type { Cat, PassItem, SatInfo, SatRecord, Snapshot, VisibleItem, WorkerRequest, WorkerResponse } from './types.ts';
 
 const $ = <T extends HTMLElement>(id: string): T => {
@@ -67,6 +78,30 @@ const canvas = $<HTMLCanvasElement>('scene');
 const loadingEl = $('loading');
 const loadingFill = $('loading-fill');
 const loadingText = $('loading-text');
+const modeLiveBtn = $<HTMLButtonElement>('mode-live');
+const modeSandboxBtn = $<HTMLButtonElement>('mode-sandbox');
+const brandSub = $('brand-sub');
+const sbLeft = $('sb-left');
+const sbPanel = $('sb-panel');
+const sbSite = $<HTMLSelectElement>('sb-site');
+const sbLaunchBtn = $<HTMLButtonElement>('sb-launch');
+const sbStats = $('sb-stats');
+const sbSliders = {
+  hp: $<HTMLInputElement>('sb-hp'),
+  ha: $<HTMLInputElement>('sb-ha'),
+  inc: $<HTMLInputElement>('sb-inc'),
+  raan: $<HTMLInputElement>('sb-raan'),
+  argp: $<HTMLInputElement>('sb-argp'),
+  nu: $<HTMLInputElement>('sb-nu'),
+} as const;
+const sbOutputs = {
+  hp: $<HTMLOutputElement>('sb-hp-out'),
+  ha: $<HTMLOutputElement>('sb-ha-out'),
+  inc: $<HTMLOutputElement>('sb-inc-out'),
+  raan: $<HTMLOutputElement>('sb-raan-out'),
+  argp: $<HTMLOutputElement>('sb-argp-out'),
+  nu: $<HTMLOutputElement>('sb-nu-out'),
+} as const;
 const searchWrap = $('search-wrap');
 const searchInput = $<HTMLInputElement>('search');
 const searchResults = $('search-results');
@@ -120,6 +155,27 @@ let pickingObs = false;
 let urlSyncActive = false;
 let urlSyncTimer = 0;
 let shareFeedbackTimer = 0;
+
+// --- Sandbox runtime ---
+type ViewMode = 'live' | 'sandbox';
+type SliderKey = keyof typeof sbSliders;
+
+const SB_SITES = [
+  { name: 'Kennedy Space Center', lat: 28.5, lon: -80.6 },
+  { name: 'Baikonur Cosmodrome', lat: 45.92, lon: 63.56 },
+  { name: 'Guiana Space Centre', lat: 5.24, lon: -52.77 },
+  { name: 'Vandenberg SFB', lat: 34.74, lon: -120.6 },
+];
+const SB_ORBIT_SAMPLES = 240;
+const SB_DEFAULT_ALT = 400;
+
+let mode: ViewMode = 'live';
+let liveSelectionBeforeSandbox = -1;
+let sbSiteIndex = 0;
+let sbEditor = { hp: SB_DEFAULT_ALT, ha: SB_DEFAULT_ALT, inc: 51.6, raan: 0, argp: 0, nu: 0 };
+let sbState0: State | null = null;
+let sbEpochMs = 0;
+let sbCraft: State | null = null;
 
 function setLoading(text: string, frac: number): void {
   loadingText.textContent = text;
@@ -386,6 +442,7 @@ function renderOverhead(items: VisibleItem[]): void {
 
 // --- Actions ---
 function selectSatellite(index: number | null): void {
+  if (index !== null && index >= 0 && mode === 'sandbox') return;
   if (index === null || index < 0) {
     state.selected = -1;
     scene.setSelection(-1, 'other');
@@ -479,13 +536,13 @@ function buildCurrentShareUrl(includeTime: boolean): string {
 }
 
 function syncUrl(): void {
-  if (!urlSyncActive) return;
+  if (!urlSyncActive || mode !== 'live') return;
   const url = buildCurrentShareUrl(!state.playing);
   if (url !== window.location.href) window.history.replaceState(null, '', url);
 }
 
 function scheduleUrlSync(): void {
-  if (!urlSyncActive) return;
+  if (!urlSyncActive || mode !== 'live') return;
   window.clearTimeout(urlSyncTimer);
   urlSyncTimer = window.setTimeout(syncUrl, 250);
 }
@@ -525,6 +582,188 @@ function setPickingObs(on: boolean): void {
   if (!on) tooltip.hidden = true;
 }
 
+// --- ORBITAL Sandbox (v1 physics preview) ---
+const clampNum = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+
+function buildSandboxUi(): void {
+  sbSite.innerHTML = SB_SITES.map(
+    (s, i) => `<option value="${i}">${esc(s.name)} · ${Math.abs(s.lat).toFixed(1)}°${s.lat >= 0 ? 'N' : 'S'}</option>`,
+  ).join('');
+  sbSite.value = String(sbSiteIndex);
+  renderSbSliders();
+}
+
+function renderSbSliders(): void {
+  const e = sbEditor;
+  sbSliders.hp.value = String(e.hp);
+  sbSliders.ha.value = String(e.ha);
+  sbSliders.inc.value = String(e.inc);
+  sbSliders.raan.value = String(e.raan);
+  sbSliders.argp.value = String(e.argp);
+  sbSliders.nu.value = String(e.nu);
+  sbOutputs.hp.textContent = `${Math.round(e.hp).toLocaleString()} km`;
+  sbOutputs.ha.textContent = `${Math.round(e.ha).toLocaleString()} km`;
+  sbOutputs.inc.textContent = `${e.inc.toFixed(1)}°`;
+  sbOutputs.raan.textContent = `${Math.round(e.raan)}°`;
+  sbOutputs.argp.textContent = `${Math.round(e.argp)}°`;
+  sbOutputs.nu.textContent = `${Math.round(e.nu)}°`;
+}
+
+function sbToSceneArray(eci: Float32Array): Float32Array {
+  const out = new Float32Array(eci.length);
+  for (let k = 0; k < eci.length; k += 3) {
+    const [x, y, z] = eciToScene(eci[k], eci[k + 1], eci[k + 2]);
+    out[k] = x;
+    out[k + 1] = y;
+    out[k + 2] = z;
+  }
+  return out;
+}
+
+function sbPlaceCraft(st: State): void {
+  const p = eciToScene(st.r.x, st.r.y, st.r.z);
+  scene.setSandboxVessel(p[0], p[1], p[2]);
+}
+
+function sbRenderTelemetry(st: State): void {
+  const el = elementsFromRV(st, MU_EARTH);
+  const rMag = Math.hypot(st.r.x, st.r.y, st.r.z);
+  const vMag = Math.hypot(st.v.x, st.v.y, st.v.z);
+  const e = Math.min(el.e, 0.9999); // circular UI noise guard for perigee/apogee readouts
+  const a = el.a;
+  const per = a * (1 - e) - R_EARTH;
+  const apo = a * (1 + e) - R_EARTH;
+  const periodMin = Number.isFinite(a) && a > 0 ? (2 * Math.PI * Math.sqrt((a * a * a) / MU_EARTH)) / 60 : NaN;
+  const normDeg = (rad: number): number => (((rad / DEG) % 360) + 360) % 360;
+  const rows: Array<[string, string]> = [
+    ['Altitude', `${(rMag - R_EARTH).toFixed(0)} km`],
+    ['Speed', `${vMag.toFixed(2)} km/s`],
+    ['Perigee', `${per.toFixed(0)} km`],
+    ['Apogee', `${apo.toFixed(0)} km`],
+    ['Eccentricity', el.e.toFixed(4)],
+    ['Inclination', `${(el.i / DEG).toFixed(2)}°`],
+    ['RAAN', `${normDeg(el.raan).toFixed(1)}°`],
+    ['Period', Number.isFinite(periodMin) ? `${periodMin.toFixed(1)} min` : '—'],
+  ];
+  sbStats.innerHTML = rows
+    .map(([k, v]) => `<div class="stat"><span class="stat-label">${esc(k)}</span><span class="stat-value">${esc(v)}</span></div>`)
+    .join('');
+}
+
+function sbApplyState(st: State): void {
+  sbState0 = st;
+  sbEpochMs = state.simTime;
+  sbCraft = st;
+  scene.setSandboxOrbit(sbToSceneArray(sampleConic(st, SB_ORBIT_SAMPLES)));
+  sbPlaceCraft(st);
+  sbRenderTelemetry(st);
+}
+
+function sbApplyEditor(): void {
+  const e = sbEditor;
+  sbApplyState(rvFromElements(elementsFromAltitudes(e.hp, e.ha, e.inc * DEG, e.raan * DEG, e.argp * DEG, e.nu * DEG)));
+}
+
+function sbUpdateCraft(): void {
+  if (!sbState0) return;
+  const st = propagate(sbState0, (state.simTime - sbEpochMs) / 1000, MU_EARTH);
+  sbCraft = st;
+  sbPlaceCraft(st);
+}
+
+function sbEditorFromElements(el: Elements): void {
+  const normDeg = (rad: number): number => {
+    const d = rad / DEG;
+    return ((d % 360) + 360) % 360;
+  };
+  sbEditor = {
+    hp: SB_DEFAULT_ALT,
+    ha: SB_DEFAULT_ALT,
+    inc: Number((el.i / DEG).toFixed(1)),
+    raan: Number(normDeg(el.raan).toFixed(0)),
+    argp: Number(normDeg(el.argp).toFixed(0)),
+    nu: Number(normDeg(el.nu).toFixed(0)),
+  };
+  renderSbSliders();
+}
+
+function sbLaunchFromSite(): void {
+  const site = SB_SITES[sbSiteIndex];
+  const gmst = satellite.gstime(new Date(state.simTime));
+  const lat = site.lat * DEG;
+  const angle = site.lon * DEG + gmst;
+  const rMag = R_EARTH + SB_DEFAULT_ALT;
+  const r = { x: rMag * Math.cos(lat) * Math.cos(angle), y: rMag * Math.cos(lat) * Math.sin(angle), z: rMag * Math.sin(lat) };
+  const vMag = Math.sqrt(MU_EARTH / rMag);
+  const v = { x: -vMag * Math.sin(angle), y: vMag * Math.cos(angle), z: 0 };
+  const st: State = { r, v };
+  sbEditorFromElements(elementsFromRV(st, MU_EARTH));
+  sbApplyState(st);
+  scene.setSandboxSite(site.lat, site.lon);
+}
+
+function sbOnSliderInput(which: SliderKey): void {
+  let hp = clampNum(Number(sbSliders.hp.value), 150, 40000);
+  let ha = clampNum(Number(sbSliders.ha.value), 150, 40000);
+  if (!Number.isFinite(hp)) hp = SB_DEFAULT_ALT;
+  if (!Number.isFinite(ha)) ha = hp;
+  if (hp > ha) {
+    if (which === 'hp') ha = hp;
+    else hp = ha;
+  }
+  sbEditor = {
+    hp,
+    ha,
+    inc: clampNum(Number(sbSliders.inc.value), 0, 180),
+    raan: clampNum(Number(sbSliders.raan.value), 0, 360),
+    argp: clampNum(Number(sbSliders.argp.value), 0, 360),
+    nu: clampNum(Number(sbSliders.nu.value), 0, 360),
+  };
+  renderSbSliders();
+  sbApplyEditor();
+}
+
+function setMode(next: ViewMode): void {
+  if (mode === next) return;
+  mode = next;
+  const isSb = next === 'sandbox';
+  document.body.classList.toggle('mode-sandbox', isSb);
+  modeLiveBtn.classList.toggle('active', !isSb);
+  modeSandboxBtn.classList.toggle('active', isSb);
+  modeLiveBtn.setAttribute('aria-pressed', String(!isSb));
+  modeSandboxBtn.setAttribute('aria-pressed', String(isSb));
+  brandSub.textContent = isSb ? 'Orbital sandbox · Simplified physics' : 'Live orbital traffic · SGP4';
+  sbLeft.hidden = !isSb;
+  sbPanel.hidden = !isSb;
+
+  if (isSb) {
+    liveSelectionBeforeSandbox = state.selected;
+    selectSatellite(null);
+    detailsEmpty.hidden = true;
+    detailsEl.hidden = true;
+    setPlaying(false);
+    scene.setSandboxActive(true);
+    scene.setSandboxSite(SB_SITES[sbSiteIndex].lat, SB_SITES[sbSiteIndex].lon);
+    if (sbState0) {
+      sbUpdateCraft();
+      if (sbCraft) sbRenderTelemetry(sbCraft);
+    } else {
+      sbApplyEditor();
+    }
+  } else {
+    scene.setSandboxActive(false);
+    sbPanel.hidden = true;
+    if (liveSelectionBeforeSandbox >= 0 && liveSelectionBeforeSandbox < state.total) {
+      selectSatellite(liveSelectionBeforeSandbox);
+    } else {
+      selectSatellite(null);
+      detailsEmpty.hidden = false;
+      detailsEl.hidden = true;
+    }
+  }
+  scheduleUrlSync();
+}
+
 // --- UI wiring ---
 function buildSpeeds(): void {
   speedsEl.innerHTML = SPEEDS.map(
@@ -544,6 +783,20 @@ function setPlaying(playing: boolean): void {
 }
 
 function bindEvents(): void {
+  modeLiveBtn.addEventListener('click', () => setMode('live'));
+  modeSandboxBtn.addEventListener('click', () => setMode('sandbox'));
+  sbSite.addEventListener('change', () => {
+    const idx = Number(sbSite.value);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= SB_SITES.length) return;
+    sbSiteIndex = idx;
+    if (mode === 'sandbox') scene.setSandboxSite(SB_SITES[idx].lat, SB_SITES[idx].lon);
+  });
+  sbLaunchBtn.addEventListener('click', () => {
+    if (mode === 'sandbox') sbLaunchFromSite();
+  });
+  for (const key of Object.keys(sbSliders) as SliderKey[]) {
+    sbSliders[key].addEventListener('input', () => sbOnSliderInput(key));
+  }
   btnPlay.addEventListener('click', () => setPlaying(!state.playing));
   btnNow.addEventListener('click', () => jumpTo(Date.now()));
   btnShare.addEventListener('click', () => void shareCurrentView());
@@ -653,6 +906,7 @@ function bindEvents(): void {
       }
       return;
     }
+    if (mode !== 'live') return;
     const hit = scene.pickSatellite(e.clientX, e.clientY, 14);
     if (hit !== null) selectSatellite(hit);
   });
@@ -662,6 +916,11 @@ function bindEvents(): void {
     if (now - lastHover < 70) return;
     lastHover = now;
     if (pickingObs) {
+      tooltip.hidden = true;
+      canvas.style.cursor = '';
+      return;
+    }
+    if (mode !== 'live') {
       tooltip.hidden = true;
       canvas.style.cursor = '';
       return;
@@ -704,6 +963,7 @@ function frame(now: number): void {
   const sunEci = sunEciDirection(sp.rtasc, sp.decl);
   const sunScene = eciToScene(sunEci[0], sunEci[1], sunEci[2]);
   scene.setSky(gmst, sunScene);
+  if (mode === 'sandbox') sbUpdateCraft();
 
   if (state.ready && (state.playing || positionsDirty)) requestPositions();
 
@@ -711,6 +971,7 @@ function frame(now: number): void {
     lastTimeUi = now;
     timeUtc.textContent = fmtUTC(state.simTime);
     timeLocal.textContent = localFmt.format(new Date(state.simTime));
+    if (mode === 'sandbox' && sbCraft) sbRenderTelemetry(sbCraft);
   }
 
   if (state.selected >= 0) {
@@ -730,7 +991,7 @@ function frame(now: number): void {
       if (Math.abs(state.simTime - detailsAtSim) > 30_000 && now - lastDetailsReq > 900) requestDetails();
       if (Math.abs(state.simTime - passesAtSim) > 5 * 60_000 && now - lastPassesReq > 900) requestPasses();
     }
-    if (state.playing ? now - lastVisibleReq > 2500 : visibleDirty) requestVisibleNow();
+    if (mode === 'live' && (state.playing ? now - lastVisibleReq > 2500 : visibleDirty)) requestVisibleNow();
   }
 
   scene.render(dt);
@@ -760,6 +1021,7 @@ async function boot(): Promise<void> {
   sharedSatNorad = shared.satNorad;
 
   buildSpeeds();
+  buildSandboxUi();
   bindEvents();
   setPlaying(state.playing);
   obsLat.value = state.observer.lat.toFixed(3);
