@@ -11,6 +11,8 @@ import { earthLocalToLatLon, latLonToEarthLocal } from './lib/orbitMath.ts';
 const EARTH_VERT = /* glsl */ `
   uniform vec3 uTideAxis;
   uniform float uTideAmp;
+  uniform vec3 uImpactAxis;
+  uniform float uImpactFx;
   varying vec2 vUv;
   varying vec3 vNormalW;
   varying vec3 vViewDir;
@@ -21,7 +23,15 @@ const EARTH_VERT = /* glsl */ `
     vLocalDir = dir;
     float c = clamp(dot(dir, normalize(uTideAxis)), -1.0, 1.0);
     float tide = (1.5 * c * c - 0.5) * uTideAmp;
-    vec3 displaced = dir * (length(position) + tide);
+    float blast = 0.0;
+    if (uImpactFx >= 0.0) {
+      float ang = acos(clamp(dot(dir, normalize(uImpactAxis)), -1.0, 1.0));
+      float shockR = min(3.14159, 0.03 + uImpactFx * 0.4);
+      float wave = exp(-pow((ang - shockR) / 0.16, 2.0)) * (1.0 - smoothstep(5.4, 7.8, uImpactFx));
+      float crater = exp(-pow(ang / (0.18 + uImpactFx * 0.12), 2.0)) * exp(-uImpactFx * 0.25);
+      blast = wave * 0.04 - crater * 0.055;
+    }
+    vec3 displaced = dir * (length(position) + tide + blast);
     vec4 wp = modelMatrix * vec4(displaced, 1.0);
     vNormalW = normalize(mat3(modelMatrix) * normal);
     vViewDir = normalize(cameraPosition - wp.xyz);
@@ -96,16 +106,24 @@ const EARTH_FRAG = /* glsl */ `
       float cracks = 1.0 - smoothstep(0.008, 0.032, abs(n1 - 0.5) + abs(n2 - 0.5) * 0.45);
       float heat = inside * (1.0 - exp(-t * 1.25)) * (0.16 + 0.32 * exp(-t * 0.15)) * zone;
       float coolCrust = inside * (1.0 - exp(-t * 1.25)) * (0.14 + 0.5 * exp(-t * 0.35));
-      float crack = cracks * inside * (0.35 + 0.65 * exp(-t * 0.25)) * (0.35 + 0.65 * zone);
+      // Cooling crust plates with molten rifts between them: dark basalt rafts over a glowing magma ocean.
+      float plateN = vnoise(ld * 3.4 + vec3(11.0, 4.0, 7.0)) * 0.62 + vnoise(ld * 8.2 + vec3(2.0, 9.0, 5.0)) * 0.38;
+      float raft = smoothstep(0.4, 0.58, plateN) * inside * (1.0 - exp(-t * 1.15));
+      float plateEdge = (1.0 - smoothstep(0.0, 0.07, abs(plateN - 0.49))) * inside * (1.0 - exp(-t * 0.9));
+      float molten = (1.0 - raft) * inside * (1.0 - exp(-t * 1.25)) * (0.55 + 0.45 * exp(-t * 0.035));
+      float crack = cracks * inside * (0.4 + 0.6 * exp(-t * 0.22)) * (0.4 + 0.6 * zone);
       float core = exp(-pow(ang / (0.1 + t * 0.26), 2.0)) * exp(-t * 1.6);
       float scar = exp(-ang * 1.6) * smoothstep(0.15, 1.0, t) * (0.35 + 0.65 * exp(-t * 0.04));
-      col = mix(col, col * 0.12 + vec3(0.09, 0.022, 0.008), coolCrust);
-      col = mix(col, col * 0.45 + vec3(0.45, 0.09, 0.015), heat * 0.8);
-      col += vec3(1.0, 0.36, 0.07) * crack * 0.85;
-      col += vec3(1.0, 0.32, 0.06) * scar * 0.55;
-      col += vec3(1.0, 0.56, 0.22) * ring * inside * 1.5;
-      col += vec3(1.0, 0.72, 0.34) * ring * 1.2;
-      col += vec3(1.0, 0.88, 0.70) * core * 2.4;
+      col = mix(col, col * 0.14 + vec3(0.055, 0.022, 0.014), coolCrust * 0.85);
+      col = mix(col, col * 0.08 + vec3(0.018, 0.01, 0.008), raft * 0.96);
+      col += vec3(1.0, 0.14, 0.015) * heat * 0.3;
+      col += vec3(1.0, 0.24, 0.03) * molten * 1.0;
+      col += vec3(1.0, 0.42, 0.08) * plateEdge * 0.75;
+      col += vec3(1.0, 0.5, 0.12) * crack * 1.05;
+      col += vec3(1.0, 0.32, 0.06) * scar * 0.65;
+      col += vec3(1.0, 0.6, 0.24) * ring * inside * 1.5;
+      col += vec3(1.0, 0.72, 0.34) * ring * 1.1;
+      col += vec3(1.0, 0.88, 0.7) * core * 2.2;
     }
 
     gl_FragColor = vec4(col, 1.0);
@@ -148,35 +166,54 @@ const CLOUD_FRAG = /* glsl */ `
 const SIMPLE_VERT = /* glsl */ `
   varying vec3 vNormalW;
   varying vec3 vNormalV;
+  varying vec3 vLocalDir;
   void main() {
     vNormalW = normalize(mat3(modelMatrix) * normal);
     vNormalV = normalize(normalMatrix * normal);
+    vLocalDir = normalize(position);
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }
 `;
 
 const ATMO_FRAG = /* glsl */ `
   uniform vec3 uSunDir;
+  uniform vec3 uImpactAxis;
+  uniform float uImpactFx;
   varying vec3 vNormalW;
   varying vec3 vNormalV;
+  varying vec3 vLocalDir;
   void main() {
     // Back-side shell: dot ranges 0 (outer silhouette) .. -0.33 (at Earth's limb). Fade the halo outward.
     float limb = clamp(-dot(vNormalV, vec3(0.0, 0.0, 1.0)) / 0.33, 0.0, 1.0);
     float glow = pow(limb, 2.6) * 0.85;
     float sunFacing = smoothstep(-0.45, 0.35, dot(normalize(vNormalW), normalize(uSunDir)));
     vec3 col = mix(vec3(0.035, 0.09, 0.3), vec3(0.26, 0.52, 1.0), sunFacing);
+    if (uImpactFx >= 0.0) {
+      float t = uImpactFx;
+      float ang = acos(clamp(dot(normalize(vLocalDir), normalize(uImpactAxis)), -1.0, 1.0));
+      float shockR = min(3.14159, 0.03 + t * 0.4);
+      float hot = exp(-pow((ang - shockR) / 0.45, 2.0)) * (1.0 - smoothstep(5.5, 8.0, t));
+      float burn = (1.0 - exp(-t * 1.2)) * (0.55 + 0.45 * exp(-t * 0.04));
+      col = mix(col, vec3(1.0, 0.30, 0.06) * 1.7, clamp(burn * 0.55 + hot * 0.8, 0.0, 1.0));
+    }
     gl_FragColor = vec4(col * glow, 1.0);
   }
 `;
 
 const MOON_VERT = /* glsl */ `
+  uniform vec3 uTidalAxis;
+  uniform float uStretch;
   varying vec3 vNormalW;
   varying vec3 vPos;
   varying vec2 vUv;
   void main() {
-    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vec3 p = position;
+    vec3 ax = normalize(uTidalAxis);
+    float along = dot(p, ax);
+    p += ax * (along * uStretch) - (p - ax * along) * (uStretch * 0.55);
+    vec4 wp = modelMatrix * vec4(p, 1.0);
     vNormalW = normalize(mat3(modelMatrix) * normal);
-    vPos = position;
+    vPos = p;
     vUv = uv;
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
@@ -248,6 +285,80 @@ const MF_EJECTA_FRAG = /* glsl */ `
     float core = smoothstep(0.16, 0.0, d);
     vec3 col = vColor * (0.45 * glow + 1.4 * core);
     gl_FragColor = vec4(col, (glow * 0.55 + core * 0.85) * vAlpha);
+  }
+`;
+
+// Large soft additive blobs: impact vapour/fire plume volume.
+const MF_PLUME_VERT = /* glsl */ `
+  attribute vec3 aVel;
+  attribute float aSize;
+  attribute float aSeed;
+  uniform float uFxTime;
+  uniform float uPixelRatio;
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    float delay = aSeed * 0.35;
+    float t = max(uFxTime - delay, 0.0);
+    vec3 radial = normalize(position);
+    vec3 p = position + aVel * t - radial * (0.03 + aSeed * 0.04) * t * t;
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    gl_Position = projectionMatrix * mv;
+    float dist = max(-mv.z, 0.1);
+    float life = exp(-t * (0.16 + aSeed * 0.13));
+    float size = aSize * (0.5 + t * 1.45);
+    gl_PointSize = min(190.0 * uPixelRatio, size * uPixelRatio * (165.0 / dist) * (0.4 + 0.6 * clamp(life, 0.0, 1.0)));
+    float temp = exp(-t * (0.18 + aSeed * 0.14));
+    vColor = mix(vec3(0.5, 0.06, 0.01), vec3(1.0, 0.55, 0.18), temp);
+    vAlpha = step(0.0, uFxTime - delay) * life * 0.5 * smoothstep(0.98, 1.05, length(p));
+    if (vAlpha <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  }
+`;
+
+const MF_PLUME_FRAG = /* glsl */ `
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    vec2 c = gl_PointCoord - 0.5;
+    float d = length(c);
+    if (d > 0.5) discard;
+    float soft = smoothstep(0.5, 0.0, d);
+    float core = smoothstep(0.28, 0.0, d);
+    gl_FragColor = vec4(vColor * (0.45 * soft + 0.9 * core), (soft * 0.55 + core * 0.45) * vAlpha);
+  }
+`;
+
+// Warm debris disk: impact ejecta orbiting Earth after the collision.
+const MF_RING_VERT = /* glsl */ `
+  attribute float aSize;
+  attribute float aSeed;
+  uniform float uRingTime;
+  uniform float uRingAlpha;
+  uniform float uPixelRatio;
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    float rad = length(vec3(position.x, 0.0, position.z));
+    float a = uRingTime * (0.28 / (0.45 + 0.35 * rad));
+    vec3 p = vec3(position.x * cos(a) - position.z * sin(a), position.y, position.x * sin(a) + position.z * cos(a));
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    gl_Position = projectionMatrix * mv;
+    float dist = max(-mv.z, 0.1);
+    gl_PointSize = aSize * uPixelRatio * (85.0 / dist);
+    vColor = mix(vec3(0.5, 0.32, 0.24), vec3(1.0, 0.4, 0.1), aSeed);
+    vAlpha = uRingAlpha * (0.35 + 0.65 * aSeed);
+  }
+`;
+
+const MF_RING_FRAG = /* glsl */ `
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    vec2 c = gl_PointCoord - 0.5;
+    float d = length(c);
+    if (d > 0.5) discard;
+    float soft = smoothstep(0.5, 0.0, d);
+    gl_FragColor = vec4(vColor * (0.55 * soft + 0.6 * soft * soft), vAlpha * soft);
   }
 `;
 
@@ -336,6 +447,10 @@ export interface SceneOptions {
 
 const ORBIT_SAMPLES = 240;
 const MF_EJECTA_COUNT = 26000;
+const MF_PLUME_COUNT = 1500;
+const MF_RING_COUNT = 7000;
+const MF_ROCK_COUNT = 140;
+const MF_MOON_CHUNKS = 30;
 const MOON_TRUE_SCALE = 0.2727 / 0.7;
 
 export class OrbitwatchScene {
@@ -375,12 +490,30 @@ export class OrbitwatchScene {
   private readonly moonMat: THREE.ShaderMaterial;
   private readonly mfRocks: THREE.InstancedMesh;
   private readonly mfRockSeeds: Float32Array;
+  private readonly mfChunkOrigin: Float32Array;
+  private readonly mfChunkVel: Float32Array;
+  private readonly mfChunkGrav: Float32Array;
   private readonly mfSunLight: THREE.DirectionalLight;
   private readonly _rockMat = new THREE.Matrix4();
   private readonly _rockPos = new THREE.Vector3();
   private readonly _rockQuat = new THREE.Quaternion();
   private readonly _rockEuler = new THREE.Euler();
   private readonly _rockScale = new THREE.Vector3();
+  private readonly mfImpactNormal = new THREE.Vector3(0, 1, 0);
+  private readonly mfPlumeMat: THREE.ShaderMaterial;
+  private readonly mfPlumeGeo: THREE.BufferGeometry;
+  private readonly mfPlume: THREE.Points;
+  private readonly mfPlumePos: Float32Array;
+  private readonly mfPlumeVel: Float32Array;
+  private readonly mfPlumeSize: Float32Array;
+  private readonly mfPlumeSeed: Float32Array;
+  private readonly mfPlumePosAttr: THREE.BufferAttribute;
+  private readonly mfPlumeVelAttr: THREE.BufferAttribute;
+  private readonly mfPlumeSizeAttr: THREE.BufferAttribute;
+  private readonly mfPlumeSeedAttr: THREE.BufferAttribute;
+  private readonly mfRingMat: THREE.ShaderMaterial;
+  private readonly mfRing: THREE.Points;
+  private readonly atmoMat: THREE.ShaderMaterial;
   private readonly earthMat: THREE.ShaderMaterial;
   private readonly cloudsMat: THREE.ShaderMaterial;
   private readonly moonfallGroup = new THREE.Group();
@@ -491,16 +624,20 @@ export class OrbitwatchScene {
     this.cloudsMesh = new THREE.Mesh(new THREE.SphereGeometry(1.0075, 72, 48), this.cloudsMat);
     this.earthGroup.add(this.cloudsMesh);
 
-    const atmoMat = new THREE.ShaderMaterial({
+    this.atmoMat = new THREE.ShaderMaterial({
       vertexShader: SIMPLE_VERT,
       fragmentShader: ATMO_FRAG,
-      uniforms: { uSunDir: { value: this.sunDir } },
+      uniforms: {
+        uSunDir: { value: this.sunDir },
+        uImpactAxis: { value: new THREE.Vector3(0, 1, 0) },
+        uImpactFx: { value: -1 },
+      },
       side: THREE.BackSide,
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const atmoMesh = new THREE.Mesh(new THREE.SphereGeometry(1.06, 64, 48), atmoMat);
+    const atmoMesh = new THREE.Mesh(new THREE.SphereGeometry(1.06, 64, 48), this.atmoMat);
     this.scene.add(atmoMesh);
 
     // Moon: real texture; exaggerated radius in sandbox, true scale (0.2727 Earth radii) in Moonfall.
@@ -511,18 +648,23 @@ export class OrbitwatchScene {
         uSunDir: { value: this.sunDir },
         uMoonMap: { value: moonMap },
         uRoche: { value: 0 },
+        uTidalAxis: { value: new THREE.Vector3(1, 0, 0) },
+        uStretch: { value: 0 },
       },
     });
     this.moonMesh = new THREE.Mesh(new THREE.SphereGeometry(0.7, 48, 32), this.moonMat);
     this.moonMesh.visible = false;
     this.scene.add(this.moonMesh);
 
-    // Roche-limit breakup chunks (shown instead of the shrinking Moon late in the fall).
-    const rockCount = 64;
-    const rockMat = new THREE.MeshLambertMaterial({ map: moonMap, color: 0xb9b1a4 });
-    this.mfRocks = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), rockMat, rockCount);
+    // Impact crust/Moon debris chunks (spawned only at contact, not before).
+    const rockCount = MF_ROCK_COUNT;
+    const rockMat = new THREE.MeshLambertMaterial({ map: moonMap, color: 0xc8ab92, emissive: 0xff3a08, emissiveIntensity: 0.22, flatShading: true });
+    this.mfRocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), rockMat, rockCount);
     this.mfRocks.visible = false;
     this.mfRocks.frustumCulled = false;
+    this.mfChunkOrigin = new Float32Array(rockCount * 3);
+    this.mfChunkVel = new Float32Array(rockCount * 3);
+    this.mfChunkGrav = new Float32Array(rockCount);
     this.mfRockSeeds = new Float32Array(rockCount * 8);
     let rockSeed = 0x1b873593;
     const nextRock = (): number => {
@@ -537,7 +679,7 @@ export class OrbitwatchScene {
       this.mfRockSeeds[o] = Math.cos(a) * rr;
       this.mfRockSeeds[o + 1] = u;
       this.mfRockSeeds[o + 2] = Math.sin(a) * rr;
-      this.mfRockSeeds[o + 3] = 0.025 + nextRock() * 0.065;
+      this.mfRockSeeds[o + 3] = i < MF_MOON_CHUNKS ? 0.018 + nextRock() * 0.045 : 0.026 + nextRock() * 0.062;
       this.mfRockSeeds[o + 4] = nextRock() * 2 - 1;
       this.mfRockSeeds[o + 5] = nextRock() * 2 - 1;
       this.mfRockSeeds[o + 6] = nextRock() * 2 - 1;
@@ -547,6 +689,81 @@ export class OrbitwatchScene {
     this.mfSunLight = new THREE.DirectionalLight(0xfff4e6, 1.8);
     this.mfSunLight.position.copy(this.sunDir).multiplyScalar(8);
     this.scene.add(this.mfSunLight);
+
+    // Large soft plume blobs (fire/vapour cloud).
+    this.mfPlumePos = new Float32Array(MF_PLUME_COUNT * 3);
+    this.mfPlumeVel = new Float32Array(MF_PLUME_COUNT * 3);
+    this.mfPlumeSize = new Float32Array(MF_PLUME_COUNT);
+    this.mfPlumeSeed = new Float32Array(MF_PLUME_COUNT);
+    this.mfPlumeGeo = new THREE.BufferGeometry();
+    this.mfPlumePosAttr = new THREE.BufferAttribute(this.mfPlumePos, 3).setUsage(THREE.DynamicDrawUsage);
+    this.mfPlumeVelAttr = new THREE.BufferAttribute(this.mfPlumeVel, 3).setUsage(THREE.DynamicDrawUsage);
+    this.mfPlumeSizeAttr = new THREE.BufferAttribute(this.mfPlumeSize, 1).setUsage(THREE.DynamicDrawUsage);
+    this.mfPlumeSeedAttr = new THREE.BufferAttribute(this.mfPlumeSeed, 1).setUsage(THREE.DynamicDrawUsage);
+    this.mfPlumeGeo.setAttribute('position', this.mfPlumePosAttr);
+    this.mfPlumeGeo.setAttribute('aVel', this.mfPlumeVelAttr);
+    this.mfPlumeGeo.setAttribute('aSize', this.mfPlumeSizeAttr);
+    this.mfPlumeGeo.setAttribute('aSeed', this.mfPlumeSeedAttr);
+    this.mfPlumeGeo.setDrawRange(0, 0);
+    this.mfPlumeMat = new THREE.ShaderMaterial({
+      vertexShader: MF_PLUME_VERT,
+      fragmentShader: MF_PLUME_FRAG,
+      uniforms: {
+        uFxTime: { value: 0 },
+        uPixelRatio: { value: this.renderer.getPixelRatio() },
+      },
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.mfPlume = new THREE.Points(this.mfPlumeGeo, this.mfPlumeMat);
+    this.mfPlume.frustumCulled = false;
+    this.mfPlume.visible = false;
+    this.moonfallGroup.add(this.mfPlume);
+
+    // Post-impact warm ejecta disk.
+    const ringPos = new Float32Array(MF_RING_COUNT * 3);
+    const ringSize = new Float32Array(MF_RING_COUNT);
+    const ringSeed = new Float32Array(MF_RING_COUNT);
+    let ringState = 0x7f4a7c15;
+    const nextRing = (): number => {
+      ringState = (Math.imul(ringState, 1664525) + 1013904223) | 0;
+      return (ringState >>> 0) / 4294967296;
+    };
+    const tilt = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(0.42, 0.3, 0.18));
+    const rv = new THREE.Vector3();
+    for (let i = 0; i < MF_RING_COUNT; i++) {
+      const radius = 1.65 + Math.pow(nextRing(), 0.72) * 2.85;
+      const angle = nextRing() * Math.PI * 2;
+      const y = (nextRing() + nextRing() + nextRing() - 1.5) * (0.04 + radius * 0.035);
+      rv.set(Math.cos(angle) * radius, y, Math.sin(angle) * radius).applyMatrix4(tilt);
+      const o = i * 3;
+      ringPos[o] = rv.x;
+      ringPos[o + 1] = rv.y;
+      ringPos[o + 2] = rv.z;
+      ringSize[i] = 0.7 + nextRing() * 2.0;
+      ringSeed[i] = nextRing();
+    }
+    const ringGeo = new THREE.BufferGeometry();
+    ringGeo.setAttribute('position', new THREE.BufferAttribute(ringPos, 3));
+    ringGeo.setAttribute('aSize', new THREE.BufferAttribute(ringSize, 1));
+    ringGeo.setAttribute('aSeed', new THREE.BufferAttribute(ringSeed, 1));
+    this.mfRingMat = new THREE.ShaderMaterial({
+      vertexShader: MF_RING_VERT,
+      fragmentShader: MF_RING_FRAG,
+      uniforms: {
+        uRingTime: { value: 0 },
+        uRingAlpha: { value: 0 },
+        uPixelRatio: { value: this.renderer.getPixelRatio() },
+      },
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.mfRing = new THREE.Points(ringGeo, this.mfRingMat);
+    this.mfRing.frustumCulled = false;
+    this.mfRing.visible = false;
+    this.moonfallGroup.add(this.mfRing);
 
     // --- Stars ---
     this.scene.add(this.buildStars());
@@ -787,6 +1004,8 @@ export class OrbitwatchScene {
     const satMat = this.points.material as THREE.ShaderMaterial;
     satMat.uniforms.uPixelRatio.value = ratio;
     this.mfEjectaMat.uniforms.uPixelRatio.value = ratio;
+    this.mfPlumeMat.uniforms.uPixelRatio.value = ratio;
+    this.mfRingMat.uniforms.uPixelRatio.value = ratio;
   }
 
   setSky(gmst: number, sunScene: [number, number, number]): void {
@@ -896,41 +1115,12 @@ export class OrbitwatchScene {
   setMoonfallMoon(x: number, y: number, z: number, visible: boolean, roche: number): void {
     const p = Math.max(0, Math.min(1, roche));
     this.moonMesh.position.set(x, y, z);
-    const showMoon = this.moonfallActive && visible && p < 0.35;
-    this.moonMesh.visible = showMoon;
-    this.moonMat.uniforms.uRoche.value = Math.min(1, p / 0.35);
-    if (showMoon) this.moonMesh.scale.setScalar(MOON_TRUE_SCALE * (1 - p * 0.65));
-    const showRocks = this.moonfallActive && visible && p >= 0.12;
-    this.mfRocks.visible = showRocks;
-    if (!showRocks) return;
-    const spread = (p - 0.12) / 0.88;
-    const mlen = Math.hypot(x, y, z) || 1;
-    const ex = -x / mlen;
-    const ey = -y / mlen;
-    const ez = -z / mlen;
-    const rockCount = this.mfRockSeeds.length / 8;
-    const t = this.elapsed;
-    for (let i = 0; i < rockCount; i++) {
-      const o = i * 8;
-      const dx = this.mfRockSeeds[o];
-      const dy = this.mfRockSeeds[o + 1];
-      const dz = this.mfRockSeeds[o + 2];
-      const size = this.mfRockSeeds[o + 3];
-      const ax = this.mfRockSeeds[o + 4];
-      const ay = this.mfRockSeeds[o + 5];
-      const az = this.mfRockSeeds[o + 6];
-      const phase = this.mfRockSeeds[o + 7];
-      const radius = 0.04 + spread * (0.22 + phase * 0.55);
-      const stream = spread * spread * 0.28 * (0.5 + phase);
-      this._rockPos.set(x + dx * radius + ex * stream, y + dy * radius + ey * stream, z + dz * radius + ez * stream);
-      this._rockEuler.set(ax * t * 0.35, ay * t * 0.3, az * t * 0.25);
-      this._rockQuat.setFromEuler(this._rockEuler);
-      const s = size * (1 - spread * 0.25);
-      this._rockScale.set(s * (0.8 + phase * 0.5), s, s * (1.2 - phase * 0.4));
-      this._rockMat.compose(this._rockPos, this._rockQuat, this._rockScale);
-      this.mfRocks.setMatrixAt(i, this._rockMat);
-    }
-    this.mfRocks.instanceMatrix.needsUpdate = true;
+    this.moonMesh.visible = this.moonfallActive && visible;
+    this.moonMesh.scale.setScalar(MOON_TRUE_SCALE);
+    this.moonMat.uniforms.uRoche.value = Math.max(0, Math.min(1, (p - 0.08) / 0.92));
+    const len = Math.hypot(x, y, z) || 1;
+    this.moonMat.uniforms.uTidalAxis.value.set(-x / len, -y / len, -z / len);
+    this.moonMat.uniforms.uStretch.value = p * p * 0.22;
   }
 
   setMoonfallTide(moonX: number, moonY: number, moonZ: number, amp: number): void {
@@ -956,17 +1146,23 @@ export class OrbitwatchScene {
   }
 
   resetMoonfallFx(): void {
-    for (const mat of [this.earthMat, this.cloudsMat]) {
-      mat.uniforms.uTideAmp.value = 0;
+    for (const mat of [this.earthMat, this.cloudsMat, this.atmoMat]) {
       mat.uniforms.uImpactFx.value = -1;
     }
+    this.earthMat.uniforms.uTideAmp.value = 0;
+    this.cloudsMat.uniforms.uTideAmp.value = 0;
     this.moonMat.uniforms.uRoche.value = 0;
+    this.moonMat.uniforms.uStretch.value = 0;
     this.mfRocks.visible = false;
     this.moonfallGroup.visible = false;
     this.mfFlash.visible = false;
     this.mfShock.visible = false;
     this.mfEjecta.visible = false;
     this.mfEjectaGeo.setDrawRange(0, 0);
+    this.mfPlume.visible = false;
+    this.mfPlumeGeo.setDrawRange(0, 0);
+    this.mfRing.visible = false;
+    this.mfRingMat.uniforms.uRingAlpha.value = 0;
     this.mfShakeAmp = 0;
   }
 
@@ -975,20 +1171,28 @@ export class OrbitwatchScene {
     const nx = ix / len;
     const ny = iy / len;
     const nz = iz / len;
+    this.mfImpactNormal.set(nx, ny, nz);
     const th = this.earthGroup.rotation.y;
     const c = Math.cos(th);
     const s = Math.sin(th);
     const lx = nx * c - nz * s;
     const ly = ny;
     const lz = nx * s + nz * c;
-    for (const mat of [this.earthMat, this.cloudsMat]) {
+    for (const mat of [this.earthMat, this.cloudsMat, this.atmoMat]) {
       mat.uniforms.uImpactAxis.value.set(lx, ly, lz);
       mat.uniforms.uImpactFx.value = 0;
     }
     this.spawnMoonfallEjecta(nx, ny, nz);
+    this.spawnMoonfallPlume(nx, ny, nz);
+    this.spawnMoonfallChunks(nx, ny, nz);
     this.moonfallGroup.visible = true;
     this.mfEjecta.visible = true;
     this.mfEjectaMat.uniforms.uFxTime.value = 0;
+    this.mfPlume.visible = true;
+    this.mfPlumeMat.uniforms.uFxTime.value = 0;
+    this.mfRing.visible = false;
+    this.mfRingMat.uniforms.uRingAlpha.value = 0;
+    this.mfRocks.visible = true;
     this.mfFlash.visible = true;
     this.mfFlash.position.set(nx * 1.03, ny * 1.03, nz * 1.03);
     this.mfFlash.material.opacity = 1;
@@ -997,14 +1201,16 @@ export class OrbitwatchScene {
     this.mfShock.position.set(nx * 1.02, ny * 1.02, nz * 1.02);
     this.mfShock.material.opacity = 0.95;
     this.mfShock.scale.set(0.5, 0.5, 1);
-    this.mfShakeAmp = 0.22;
+    this.mfShakeAmp = 0.3;
   }
 
   updateMoonfallFx(t: number): void {
     if (!this.moonfallActive) return;
     this.earthMat.uniforms.uImpactFx.value = t;
     this.cloudsMat.uniforms.uImpactFx.value = t;
+    this.atmoMat.uniforms.uImpactFx.value = t;
     this.mfEjectaMat.uniforms.uFxTime.value = t;
+    this.mfPlumeMat.uniforms.uFxTime.value = t;
     const fade = Math.exp(-t * 3.0);
     this.mfFlash.material.opacity = Math.max(0, fade);
     const fs = 0.45 + t * 1.5;
@@ -1016,6 +1222,191 @@ export class OrbitwatchScene {
     this.mfShock.scale.set(rs, rs, 1);
     this.mfShock.visible = t < 8 && ringA > 0.01;
     this.mfEjecta.visible = t < 42;
+    this.mfPlume.visible = t < 32;
+    const ringRamp = Math.min(1, Math.max(0, (t - 0.6) / 3.0));
+    const ringFade = 1 - Math.min(1, Math.max(0, (t - 42) / 30));
+    this.mfRingMat.uniforms.uRingTime.value = t;
+    this.mfRingMat.uniforms.uRingAlpha.value = ringRamp * (0.5 + 0.25 * Math.exp(-t * 0.035)) * ringFade;
+    this.mfRing.visible = ringRamp > 0 && ringFade > 0.01;
+    this.updateMfChunks(t);
+  }
+
+  private updateMfChunks(t: number): void {
+    if (t < 0 || t > 34) {
+      this.mfRocks.visible = false;
+      return;
+    }
+    this.mfRocks.visible = this.moonfallActive;
+    const count = this.mfRockSeeds.length / 8;
+    const shrink = 1 - Math.min(1, Math.max(0, (t - 24) / 10)) * 0.68;
+    for (let i = 0; i < count; i++) {
+      const o8 = i * 8;
+      const o3 = i * 3;
+      const ox = this.mfChunkOrigin[o3];
+      const oy = this.mfChunkOrigin[o3 + 1];
+      const oz = this.mfChunkOrigin[o3 + 2];
+      const vx = this.mfChunkVel[o3];
+      const vy = this.mfChunkVel[o3 + 1];
+      const vz = this.mfChunkVel[o3 + 2];
+      const g = this.mfChunkGrav[i];
+      const r0 = Math.hypot(ox, oy, oz) || 1;
+      const pull = (0.5 * g * t * t) / r0;
+      const px = ox + vx * t - ox * pull;
+      const py = oy + vy * t - oy * pull;
+      const pz = oz + vz * t - oz * pull;
+      if (px * px + py * py + pz * pz < 0.86 * 0.86) {
+        this._rockScale.set(0, 0, 0);
+        this._rockMat.compose(this._rockPos.set(px, py, pz), this._rockQuat.identity(), this._rockScale);
+        this.mfRocks.setMatrixAt(i, this._rockMat);
+        continue;
+      }
+      this._rockPos.set(px, py, pz);
+      this._rockEuler.set(
+        this.mfRockSeeds[o8 + 4] * t * 0.6,
+        this.mfRockSeeds[o8 + 5] * t * 0.5,
+        this.mfRockSeeds[o8 + 6] * t * 0.55,
+      );
+      this._rockQuat.setFromEuler(this._rockEuler);
+      const size = this.mfRockSeeds[o8 + 3] * shrink * (1 + (Math.min(1, Math.max(0, (t - 1.5) / 6)) * 0.15) * (i >= MF_MOON_CHUNKS ? 1 : 0));
+      const phase = this.mfRockSeeds[o8 + 7];
+      this._rockScale.set(size * (0.8 + phase * 0.5), size, size * (1.2 - phase * 0.4));
+      this._rockMat.compose(this._rockPos, this._rockQuat, this._rockScale);
+      this.mfRocks.setMatrixAt(i, this._rockMat);
+    }
+    this.mfRocks.instanceMatrix.needsUpdate = true;
+  }
+
+  private spawnMoonfallPlume(nx: number, ny: number, nz: number): void {
+    const upX = Math.abs(ny) < 0.9 ? 0 : 1;
+    const upY = Math.abs(ny) < 0.9 ? 1 : 0;
+    let t1x = upY * nz;
+    let t1y = -upX * nz;
+    let t1z = upX * ny - upY * nx;
+    const l1 = Math.hypot(t1x, t1y, t1z) || 1;
+    t1x /= l1;
+    t1y /= l1;
+    t1z /= l1;
+    const t2x = ny * t1z - nz * t1y;
+    const t2y = nz * t1x - nx * t1z;
+    const t2z = nx * t1y - ny * t1x;
+    let seed = 0x2545f491;
+    const rnd = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+      return (seed >>> 0) / 4294967296;
+    };
+    for (let i = 0; i < MF_PLUME_COUNT; i++) {
+      const ang = Math.sqrt(rnd()) * 0.42;
+      const phi = rnd() * Math.PI * 2;
+      const cp = Math.cos(phi);
+      const sp = Math.sin(phi);
+      const tx = t1x * cp + t2x * sp;
+      const ty = t1y * cp + t2y * sp;
+      const tz = t1z * cp + t2z * sp;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const dx = nx * ca + tx * sa;
+      const dy = ny * ca + ty * sa;
+      const dz = nz * ca + tz * sa;
+      const o = i * 3;
+      this.mfPlumePos[o] = dx * 1.01;
+      this.mfPlumePos[o + 1] = dy * 1.01;
+      this.mfPlumePos[o + 2] = dz * 1.01;
+      const lateral = 0.35 + rnd() * 0.6;
+      const lift = 0.18 + rnd() * 0.5;
+      const radial = 0.12 + rnd() * 0.4;
+      this.mfPlumeVel[o] = dx * radial + nx * lift + tx * lateral;
+      this.mfPlumeVel[o + 1] = dy * radial + ny * lift + ty * lateral;
+      this.mfPlumeVel[o + 2] = dz * radial + nz * lift + tz * lateral;
+      this.mfPlumeSize[i] = 0.7 + rnd() * 1.7;
+      this.mfPlumeSeed[i] = rnd();
+    }
+    this.mfPlumePosAttr.needsUpdate = true;
+    this.mfPlumeVelAttr.needsUpdate = true;
+    this.mfPlumeSizeAttr.needsUpdate = true;
+    this.mfPlumeSeedAttr.needsUpdate = true;
+    this.mfPlumeGeo.setDrawRange(0, MF_PLUME_COUNT);
+  }
+
+  private spawnMoonfallChunks(nx: number, ny: number, nz: number): void {
+    const upX = Math.abs(ny) < 0.9 ? 0 : 1;
+    const upY = Math.abs(ny) < 0.9 ? 1 : 0;
+    let t1x = upY * nz;
+    let t1y = -upX * nz;
+    let t1z = upX * ny - upY * nx;
+    const l1 = Math.hypot(t1x, t1y, t1z) || 1;
+    t1x /= l1;
+    t1y /= l1;
+    t1z /= l1;
+    const t2x = ny * t1z - nz * t1y;
+    const t2y = nz * t1x - nx * t1z;
+    const t2z = nx * t1y - ny * t1x;
+    let seed = 0x6d2b79f5;
+    const rnd = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+      return (seed >>> 0) / 4294967296;
+    };
+    const count = this.mfRockSeeds.length / 8;
+    for (let i = 0; i < count; i++) {
+      const o = i * 3;
+      const phi = rnd() * Math.PI * 2;
+      const cp = Math.cos(phi);
+      const sp = Math.sin(phi);
+      const tx = t1x * cp + t2x * sp;
+      const ty = t1y * cp + t2y * sp;
+      const tz = t1z * cp + t2z * sp;
+      let ox: number;
+      let oy: number;
+      let oz: number;
+      let speed: number;
+      if (i < MF_MOON_CHUNKS) {
+        // Shattered Moon chunks at the contact point.
+        const jitter = (rnd() - 0.5) * 0.45;
+        const jitter2 = (rnd() - 0.5) * 0.45;
+        ox = nx * 1.22 + tx * jitter + t1x * jitter2;
+        oy = ny * 1.22 + ty * jitter + t1y * jitter2;
+        oz = nz * 1.22 + tz * jitter + t1z * jitter2;
+        speed = 0.18 + rnd() * 0.34;
+        const side = (rnd() - 0.5) * 0.85;
+        this.mfChunkVel[o] = nx * speed + tx * side + t1x * (rnd() - 0.5) * 0.4;
+        this.mfChunkVel[o + 1] = ny * speed + ty * side + t1y * (rnd() - 0.5) * 0.4;
+        this.mfChunkVel[o + 2] = nz * speed + tz * side + t1z * (rnd() - 0.5) * 0.4;
+        this.mfChunkGrav[i] = 0.002 + rnd() * 0.01;
+      } else {
+        // Earth crust shards: mostly near the impact, some global shrapnel.
+        const global = rnd() < 0.3;
+        let dx: number;
+        let dy: number;
+        let dz: number;
+        if (global) {
+          const u = rnd() * 2 - 1;
+          const a = rnd() * Math.PI * 2;
+          const rr = Math.sqrt(1 - u * u);
+          dx = Math.cos(a) * rr;
+          dy = u;
+          dz = Math.sin(a) * rr;
+          speed = 0.14 + rnd() * 0.38;
+        } else {
+          const ang = Math.sqrt(rnd()) * 1.05;
+          const ca = Math.cos(ang);
+          const sa = Math.sin(ang);
+          dx = nx * ca + tx * sa;
+          dy = ny * ca + ty * sa;
+          dz = nz * ca + tz * sa;
+          speed = 0.2 + rnd() * 0.62;
+        }
+        ox = dx * 1.015;
+        oy = dy * 1.015;
+        oz = dz * 1.015;
+        const nudge = global ? 0 : 0.08 + rnd() * 0.26;
+        this.mfChunkVel[o] = dx * speed + nx * nudge + tx * (rnd() - 0.5) * speed * 0.8;
+        this.mfChunkVel[o + 1] = dy * speed + ny * nudge + ty * (rnd() - 0.5) * speed * 0.8;
+        this.mfChunkVel[o + 2] = dz * speed + nz * nudge + tz * (rnd() - 0.5) * speed * 0.8;
+        this.mfChunkGrav[i] = 0.004 + rnd() * 0.02;
+      }
+      this.mfChunkOrigin[o] = ox;
+      this.mfChunkOrigin[o + 1] = oy;
+      this.mfChunkOrigin[o + 2] = oz;
+    }
   }
 
   private spawnMoonfallEjecta(nx: number, ny: number, nz: number): void {
@@ -1077,8 +1468,8 @@ export class OrbitwatchScene {
         vx = dx * a + nx * c + lx * b;
         vy = dy * a + ny * c + ly * b;
         vz = dz * a + nz * c + lz * b;
-        speed = 0.35 + Math.pow(rnd(), 1.7) * 1.55;
-        grav = 0.01 + rnd() * 0.05;
+        speed = 0.35 + Math.pow(rnd(), 1.7) * 1.3;
+        grav = 0.004 + rnd() * 0.02;
         size = 0.7 + rnd() * 2.0;
       } else if (kind < 0.82) {
         const a = 0.3 + rnd() * 0.45;
@@ -1088,15 +1479,15 @@ export class OrbitwatchScene {
         vy = dy * a + ny * c + ly * b;
         vz = dz * a + nz * c + lz * b;
         speed = 0.18 + rnd() * 0.5;
-        grav = 0.05 + rnd() * 0.14;
+        grav = 0.006 + rnd() * 0.018;
         size = 0.8 + rnd() * 1.5;
       } else {
         const b = rnd() * 0.35;
         vx = lx + nx * 0.15 + tx * b;
         vy = ly + ny * 0.15 + ty * b;
         vz = lz + nz * 0.15 + tz * b;
-        speed = 0.55 + rnd() * 0.55;
-        grav = 0.06 + rnd() * 0.12;
+        speed = 0.42 + rnd() * 0.5;
+        grav = 0.008 + rnd() * 0.02;
         size = 0.6 + rnd() * 1.1;
       }
       const inv = speed / (Math.hypot(vx, vy, vz) || 1);

@@ -43,6 +43,7 @@ import { CHALLENGES, evaluateChallenge } from '../src/sandbox/challenges.ts';
 import {
   R_CONTACT_KM,
   ROCHE_LIMIT_KM,
+  ROCHE_RIGID_KM,
   TIDE_VISUAL_MAX,
   createMoonfallScenario,
   equilibriumTideM,
@@ -489,6 +490,7 @@ ok(snap.sats.length > 5_000, `catalog has satellites (${snap.sats.length})`);
   ok(visualTideAmp(R_CONTACT_KM) > 0.1 && visualTideAmp(R_CONTACT_KM) <= TIDE_VISUAL_MAX, 'visual tide bulge is dramatic and clamped near contact');
   ok(visualTideAmp(15000) > visualTideAmp(50000), 'visual tide bulge grows monotonically closer in');
   ok(ROCHE_LIMIT_KM > R_CONTACT_KM && ROCHE_LIMIT_KM < 25000, 'Roche limit sits between contact and 25,000 km');
+  ok(ROCHE_RIGID_KM > R_CONTACT_KM && ROCHE_RIGID_KM < ROCHE_LIMIT_KM, 'rigid-body Roche limit is much closer than the fluid limit');
   const mt = formatMassTnt(sc.impactSpeedKmS);
   ok(mt > 1e12 && mt < 1e16, `impact energy is catastrophic scale (${mt.toExponential(1)} Mt TNT)`);
 }

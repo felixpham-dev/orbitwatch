@@ -6,7 +6,9 @@ import { MU_EARTH, MU_MOON, R_EARTH, R_MOON, propagate, type State, type Vec3 } 
 
 export const MU_EM = MU_EARTH + MU_MOON;
 export const R_CONTACT_KM = R_EARTH + R_MOON;
+// Fluid Roche limit for the Moon around Earth; a rigid Moon's limit is much closer (~9,500 km).
 export const ROCHE_LIMIT_KM = 18400;
+export const ROCHE_RIGID_KM = 9500;
 export const TIDE_VISUAL_GAIN = 120;
 export const TIDE_VISUAL_MAX = 0.2;
 

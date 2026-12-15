@@ -1563,7 +1563,7 @@ const MF_PHASE_ORDER: MfPhase[] = ['real', 'fall', 'roche', 'impact', 'aftermath
 const MF_PHASE_LABEL: Record<MfPhase, string> = {
   real: 'Real orbit',
   fall: 'Transfer fall',
-  roche: 'Roche limit',
+  roche: 'Tidal stress',
   impact: 'Contact',
   aftermath: 'Aftermath',
 };
@@ -1662,15 +1662,15 @@ function mfUpdateUi(): void {
     mfCountdown.textContent = `T+ ${fxText}`;
     mfHeroSub.textContent =
       fx < 7
-        ? `Impact at ${site} · shockwave crossing the globe`
-        : 'Global molten aftermath · Reset to replay';
+        ? `Moon shattered at ${site} · crust breaking up · shockwave crossing the globe`
+        : 'Magma ocean · crust shards · ejecta disk · Reset to replay';
   } else {
     const remaining = Math.max(0, sc.impactMs - mfSimMs);
-    mfCountdownLabel.textContent = phase === 'roche' ? 'Roche breakup · time to contact' : 'Time to contact';
+    mfCountdownLabel.textContent = phase === 'roche' ? 'Tidal stress · time to contact' : 'Time to contact';
     mfCountdown.textContent = fmtMfCountdown(remaining);
     mfHeroSub.textContent =
       phase === 'roche'
-        ? `Inside 18,400 km · Moon breaking apart · ${st.speedKmS.toFixed(2)} km/s`
+        ? `Inside 18,400 km · Moon stretches and cracks · ${st.speedKmS.toFixed(2)} km/s`
         : `Distance ${fmtMfKm(st.distKm)} · ${st.speedKmS.toFixed(2)} km/s`;
   }
   mfCountdown.classList.toggle('hot', mfBraked && mfFxTime < 0 && (mfLastState?.distKm ?? Infinity) < 30000);
@@ -1685,7 +1685,7 @@ function mfUpdateUi(): void {
   mfSetText(mfStats, 'site', site);
   mfSetText(mfStats, 'tide', fmtMfTide(contactTide));
   mfSetText(mfStats, 'dv', `−${sc.brakeDvKmS.toFixed(2)} km/s`);
-  mfSetText(mfStats, 'roche', !mfBraked ? '18,400 km' : mfFxTime >= 0 ? 'Passed' : st.roche ? 'Breaking up' : 'Not yet');
+  mfSetText(mfStats, 'roche', !mfBraked ? '18,400 km' : mfFxTime >= 0 ? 'Passed' : st.roche ? 'Cracking' : 'Not yet');
   const rocheTile = mfStats.querySelector<HTMLElement>('[data-mf-k="roche"]');
   if (rocheTile) rocheTile.classList.toggle('warn', mfBraked && mfFxTime < 0 && !!mfLastState?.roche);
 
@@ -1806,7 +1806,7 @@ function mfDesiredCamera(st: MoonfallState): { target: [number, number, number];
     const my = ny * 0.9;
     const mz = nz * 0.9 + sz * 0.44;
     const ml = Math.hypot(mx, my, mz) || 1;
-    const D = 1.05 / (0.86 * minTan);
+    const D = (1.05 + Math.min(0.7, Math.max(0, mfFxTime) * 0.07)) / (0.86 * minTan);
     return { target: [0, 0, 0], pos: [(mx / ml) * D, (my / ml) * D, (mz / ml) * D] };
   }
   const D = Math.max(3.2, (r / 2 + 1.05) / (0.88 * minTan));
