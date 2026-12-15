@@ -149,6 +149,15 @@ const sbModalTitle = $('sb-modal-title');
 const sbModalBody = $('sb-modal-body');
 const sbModalRetry = $<HTMLButtonElement>('sb-modal-retry');
 const sbModalClose = $<HTMLButtonElement>('sb-modal-close');
+const sbTutorialOpen = $<HTMLButtonElement>('sb-tutorial-open');
+const sbTutorial = $('sb-tutorial');
+const sbTutStep = $('sb-tut-step');
+const sbTutTitle = $('sb-tut-title');
+const sbTutBody = $('sb-tut-body');
+const sbTutDots = $('sb-tut-dots');
+const sbTutBack = $<HTMLButtonElement>('sb-tut-back');
+const sbTutNext = $<HTMLButtonElement>('sb-tut-next');
+const sbTutClose = $<HTMLButtonElement>('sb-tut-close');
 const searchWrap = $('search-wrap');
 const searchInput = $<HTMLInputElement>('search');
 const searchResults = $('search-results');
@@ -254,6 +263,64 @@ let lastTargetReq = 0;
 let sbQuery = '';
 let satStateSeq = 0;
 const satStateWaiters = new Map<number, (st: EciState | null) => void>();
+let sbTutIndex = 0;
+let sbTutWasPlaying = false;
+
+// Items are static author strings; keep them free of user data.
+const SB_TUTORIAL_STEPS: Array<{ title: string; items: string[] }> = [
+  {
+    title: 'What this sandbox is',
+    items: [
+      '<b>Live</b> tracks real satellites with SGP4. <b>Sandbox</b> is a simplified orbital-mechanics playground: free flight gives you a <b>9,600 m/s</b> Δv budget.',
+      'Nothing in this guide is mandatory — close it any time with <b>Close tutorial</b> or <b>Esc</b>, and reopen it with the <b>Tutorial</b> button. Time is paused while this guide is open.',
+    ],
+  },
+  {
+    title: 'Shape an orbit or launch',
+    items: [
+      'In <b>free flight</b>, drag the six <b>Orbit editor</b> sliders (perigee/apogee, inclination, RAAN, argument of perigee, true anomaly). The amber curve updates live.',
+      'Or pick a <b>Launch site</b> and press <b>Launch from site</b> for a due-east 400 km circular orbit right above the pad.',
+    ],
+  },
+  {
+    title: 'Plan a maneuver node',
+    items: [
+      'In <b>Maneuver node</b>, pick a <b>Lead time</b> and press <b>Plan node</b>. The node ring marks where the burn happens.',
+      '<b>Prograde Δv</b> (+) speeds you up and raises the opposite side of the orbit; (−) slows you down. <b>Normal Δv</b> tilts the orbital plane.',
+      'The <b>cyan curve</b> previews the orbit after the burn. <b>Burn cost</b> is checked against your remaining Δv.',
+    ],
+  },
+  {
+    title: 'Warp and burn',
+    items: [
+      'Press <b>Warp to node</b> — the clock stops exactly at the node. <b>Burn</b> then unlocks; press it once and the Δv is deducted, changing the real orbit.',
+      'Only one node can be planned at a time: burn it, then plan the next. <b>Cancel node</b> removes it. Burns that cost more than your remaining Δv are blocked.',
+    ],
+  },
+  {
+    title: 'Try a mission (recipes)',
+    items: [
+      'Pick a <b>Mission</b> → <b>Start mission</b>. The editor locks and you get a challenge budget. Complete it to see the result dialog and save a best time.',
+      '<b>Orbit 101</b>: node lead <b>1 min</b>, Prograde <b>+100 m/s</b>, Warp, Burn.',
+      '<b>Deorbit burn</b>: node lead <b>1 min</b>, Prograde <b>−110 m/s</b>, Warp, Burn.',
+      '<b>Geostationary</b>: burn Prograde <b>+2,400 m/s</b>, then plan the next node about <b>318 min</b> later and burn <b>+1,450 m/s</b>.',
+    ],
+  },
+  {
+    title: 'Chase a real target',
+    items: [
+      'In free flight, search <b>Target</b> for <b>iss</b>, <b>zarya</b> or <b>hubble</b> and click a result. The pink ring is the real satellite, and telemetry shows <b>Target range</b> and <b>Rel. speed</b> from SGP4.',
+      '<b>Catch the ISS</b> starts you 100 km behind with 500 m/s. A small retrograde burn lets you drift closer; warp until you are within <b>50 km</b> and <b>0.1 km/s</b> relative speed.',
+    ],
+  },
+  {
+    title: 'Visit the Moon: patched conics',
+    items: [
+      '<b>Lunar encounter</b> → Start mission. Set time to <b>1 d/s</b> and press play. Time auto-stops at the Moon’s sphere of influence (<b>66,100 km</b>); the tag flips to <b>Moon frame</b> and the camera focuses the Moon.',
+      'Telemetry now measures against the Moon. Press play again to fly the hyperbolic flyby; time auto-stops when you exit back to the <b>Earth frame</b>.',
+    ],
+  },
+];
 
 function setLoading(text: string, frac: number): void {
   loadingText.textContent = text;
@@ -1395,6 +1462,43 @@ function sbRenderTargetResults(): void {
   sbTargetResults.hidden = false;
 }
 
+function renderSbTutorial(): void {
+  const n = SB_TUTORIAL_STEPS.length;
+  const step = SB_TUTORIAL_STEPS[sbTutIndex];
+  sbTutStep.textContent = `${sbTutIndex + 1} / ${n}`;
+  sbTutTitle.textContent = step.title;
+  sbTutBody.innerHTML = step.items.map((item) => `<li>${item}</li>`).join('');
+  sbTutDots.innerHTML = SB_TUTORIAL_STEPS.map(
+    (_, i) => `<i class="${i === sbTutIndex ? 'active' : i < sbTutIndex ? 'done' : ''}"></i>`,
+  ).join('');
+  sbTutBack.disabled = sbTutIndex === 0;
+  sbTutNext.textContent = sbTutIndex === n - 1 ? 'Done' : 'Next';
+}
+
+function goSbTutorial(delta: number): void {
+  const next = Math.max(0, Math.min(SB_TUTORIAL_STEPS.length - 1, sbTutIndex + delta));
+  if (next === sbTutIndex) return;
+  sbTutIndex = next;
+  renderSbTutorial();
+}
+
+function openSbTutorial(): void {
+  sbTutIndex = 0;
+  sbTutWasPlaying = state.playing;
+  if (state.playing) setPlaying(false);
+  renderSbTutorial();
+  sbTutorial.hidden = false;
+  sbTutNext.focus();
+}
+
+function closeSbTutorial(resume = true): void {
+  if (sbTutorial.hidden) return;
+  sbTutorial.hidden = true;
+  if (resume && sbTutWasPlaying) setPlaying(true);
+  sbTutWasPlaying = false;
+  sbTutorialOpen.focus();
+}
+
 function setMode(next: ViewMode): void {
   if (mode === next) return;
   mode = next;
@@ -1431,6 +1535,7 @@ function setMode(next: ViewMode): void {
     sbRenderChallengeStatus();
     if (sbCraft) sbRenderTelemetry(sbCraft);
   } else {
+    if (!sbTutorial.hidden) closeSbTutorial(false);
     sbCancelNode();
     scene.setSandboxActive(false);
     sbPanel.hidden = true;
@@ -1530,6 +1635,16 @@ function bindEvents(): void {
     if (id) sbStartChallenge(id);
     else sbStartFreeFlight();
   });
+  sbTutorialOpen.addEventListener('click', openSbTutorial);
+  sbTutBack.addEventListener('click', () => goSbTutorial(-1));
+  sbTutNext.addEventListener('click', () => {
+    if (sbTutIndex >= SB_TUTORIAL_STEPS.length - 1) closeSbTutorial();
+    else goSbTutorial(1);
+  });
+  sbTutClose.addEventListener('click', () => closeSbTutorial());
+  sbTutorial.addEventListener('click', (e) => {
+    if (e.target === sbTutorial) closeSbTutorial();
+  });
   btnPlay.addEventListener('click', () => setPlaying(!state.playing));
   btnNow.addEventListener('click', () => jumpTo(Date.now()));
   btnShare.addEventListener('click', () => void shareCurrentView());
@@ -1584,6 +1699,17 @@ function bindEvents(): void {
 
   btnClose.addEventListener('click', () => selectSatellite(null));
   document.addEventListener('keydown', (e) => {
+    if (!sbTutorial.hidden) {
+      if (e.key === 'Escape') {
+        closeSbTutorial();
+        return;
+      }
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goSbTutorial(e.key === 'ArrowRight' ? 1 : -1);
+      }
+      return;
+    }
     if (e.key !== 'Escape') return;
     if (!sbModal.hidden) {
       sbModal.hidden = true;

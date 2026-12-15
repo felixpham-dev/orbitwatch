@@ -442,6 +442,19 @@ body.mode-sandbox .over-me {
   padding-right: 2px;
   margin-right: -4px;
 }
+.sb-tutorial-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 200, 87, 0.25);
+  background: rgba(255, 200, 87, 0.06);
+  font-size: 10.5px;
+  color: var(--muted);
+  flex: none;
+}
 .sb-section {
   display: flex;
   flex-direction: column;
@@ -618,6 +631,61 @@ body.mode-sandbox .over-me {
 }
 .sb-modal-actions .sb-btn {
   flex: 1;
+}
+#sb-tutorial {
+  z-index: 90;
+}
+.sb-tut-card {
+  width: min(460px, 100%);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+}
+.sb-tut-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sb-tut-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.sb-tut-list li::marker {
+  color: var(--amber);
+}
+.sb-tut-list b {
+  color: var(--text);
+  font-weight: 600;
+}
+.sb-tut-dots {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sb-tut-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(132, 170, 255, 0.25);
+  transition: width 0.15s, background-color 0.15s;
+}
+.sb-tut-dots i.done {
+  background: rgba(255, 200, 87, 0.55);
+}
+.sb-tut-dots i.active {
+  width: 16px;
+  background: var(--amber);
+}
+.sb-tut-footer {
+  display: flex;
+  justify-content: center;
+  margin-top: -2px;
 }
 .sb-sliders {
   display: flex;

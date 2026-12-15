@@ -71,6 +71,10 @@
         </section>
 
         <section id="sb-left" class="sb-left" hidden aria-label="Orbital sandbox controls">
+          <div class="sb-tutorial-bar">
+            <span>New to orbital mechanics?</span>
+            <button id="sb-tutorial-open" class="ghost-btn" type="button" title="Open the optional sandbox tutorial">Tutorial</button>
+          </div>
           <div class="sb-section">
             <div class="section-head"><span class="eyebrow">Mission</span><span id="sb-challenge-best" class="hint"></span></div>
             <select id="sb-challenge" class="sb-select" aria-label="Mission"></select>
@@ -183,6 +187,24 @@
           <div class="sb-modal-actions">
             <button id="sb-modal-retry" class="sb-btn" type="button">Retry mission</button>
             <button id="sb-modal-close" class="sb-btn sb-btn-ghost" type="button">Close</button>
+          </div>
+        </div>
+      </div>
+      <div id="sb-tutorial" class="sb-modal" hidden role="dialog" aria-modal="true" aria-labelledby="sb-tut-title">
+        <div class="sb-modal-card panel sb-tut-card">
+          <div class="sb-tut-top">
+            <div class="eyebrow">Sandbox tutorial</div>
+            <div id="sb-tut-step" class="hint">1 / 7</div>
+          </div>
+          <h2 id="sb-tut-title">—</h2>
+          <ul id="sb-tut-body" class="sb-tut-list"></ul>
+          <div id="sb-tut-dots" class="sb-tut-dots" aria-hidden="true"></div>
+          <div class="sb-modal-actions">
+            <button id="sb-tut-back" class="sb-btn sb-btn-ghost" type="button">Back</button>
+            <button id="sb-tut-next" class="sb-btn" type="button">Next</button>
+          </div>
+          <div class="sb-tut-footer">
+            <button id="sb-tut-close" class="ghost-btn" type="button">Close tutorial</button>
           </div>
         </div>
       </div>
