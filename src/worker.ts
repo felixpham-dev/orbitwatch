@@ -8,6 +8,9 @@ import {
   periodMinutes,
   apogeePerigeeKm,
   observerFromLatLon,
+  sunEciDirection,
+  isEciSunlit,
+  solarElevationDeg,
 } from './lib/orbitMath.ts';
 
 type SatRec = ReturnType<typeof satellite.json2satrec>;
@@ -22,6 +25,7 @@ const PASS_STEP_MS = 15_000;
 const MIN_PASS_ELEVATION = 5;
 const MAX_VISIBLE = 30;
 const MAX_PASSES = 24;
+const MAX_SUN_ELEVATION = -6; // civil twilight: sky dark enough to spot a sunlit satellite
 
 let satrecs: Array<SatRec | null> = [];
 let records: SatRecord[] = [];
@@ -166,6 +170,7 @@ interface OpenPass {
   lastT: number;
   lastEl: number;
   lastAz: number;
+  visible: boolean;
 }
 
 function computePasses(index: number, lat: number, lon: number, startMs: number, hours: number): PassItem[] {
@@ -184,24 +189,33 @@ function computePasses(index: number, lat: number, lon: number, startMs: number,
     const pv = propagateSafe(sr, d);
     let el = -90;
     let az = 0;
+    let canSee = false;
     if (pv) {
       const gmst = satellite.gstime(d);
       const ecf = satellite.eciToEcf(pv.position, gmst);
       const la = satellite.ecfToLookAngles(obs, ecf);
       el = la.elevation / DEG;
       az = (((la.azimuth / DEG) % 360) + 360) % 360;
+      if (el > 0) {
+        const sp = satellite.sunPos(satellite.jday(d));
+        const sunDir = sunEciDirection(sp.rtasc, sp.decl);
+        canSee =
+          isEciSunlit(pv.position.x, pv.position.y, pv.position.z, sunDir[0], sunDir[1], sunDir[2]) &&
+          solarElevationDeg(obs, sunDir, gmst) < MAX_SUN_ELEVATION;
+      }
     }
     const isAbove = el > 0;
 
     if (isAbove && !above) {
       const f = prevEl < 0 && el > prevEl ? Math.min(1, Math.max(0, -prevEl / (el - prevEl))) : 0;
-      cur = { riseT: prevT + f * (t - prevT), riseAz: az, peakT: t, peakEl: el, peakAz: az, lastT: t, lastEl: el, lastAz: az };
+      cur = { riseT: prevT + f * (t - prevT), riseAz: az, peakT: t, peakEl: el, peakAz: az, lastT: t, lastEl: el, lastAz: az, visible: canSee };
     } else if (isAbove && cur) {
       if (el > cur.peakEl) {
         cur.peakEl = el;
         cur.peakT = t;
         cur.peakAz = az;
       }
+      if (canSee) cur.visible = true;
       cur.lastT = t;
       cur.lastEl = el;
       cur.lastAz = az;
@@ -218,6 +232,7 @@ function computePasses(index: number, lat: number, lon: number, startMs: number,
           riseAz: cur.riseAz,
           peakAz: cur.peakAz,
           setAz: cur.lastAz,
+          visible: cur.visible,
         });
         if (passes.length >= MAX_PASSES) break;
       }

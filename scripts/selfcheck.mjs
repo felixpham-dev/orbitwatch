@@ -14,8 +14,12 @@ import {
   apogeePerigeeKm,
   periodMinutes,
   observerFromLatLon,
+  isEciSunlit,
+  solarElevationDeg,
+  earthLocalToLatLon,
 } from '../src/lib/orbitMath.ts';
 import { categorize, CATS } from '../src/lib/categories.ts';
+import { parseShareParams, buildShareQuery } from '../src/lib/shareState.ts';
 
 let checks = 0;
 const ok = (cond, msg) => {
@@ -55,6 +59,14 @@ const ok = (cond, msg) => {
   // The globe is a sphere, so geocentric lat differs from WGS84 geodetic lat by ~0.13° at 21°N — fine visually.
   ok(Math.abs(satellite.degreesLat(gd.latitude) - lat) < 0.25, 'rotated Earth point lat consistent within sphere approximation');
   ok(Math.abs(satellite.degreesLong(gd.longitude) - lon) < 1e-6, 'rotated Earth point lon round-trips');
+
+  for (const [la, lo] of [[0, 0], [21, 105], [-33.9, 151.2], [89, -179]]) {
+    const p = latLonToEarthLocal(la, lo, 1);
+    const q = earthLocalToLatLon(p[0], p[1], p[2]);
+    ok(Math.abs(q.lat - la) < 1e-9, `earthLocalToLatLon lat round-trips (${la})`);
+    const dLon = (((q.lon - lo + 540) % 360) - 180);
+    ok(Math.abs(dLon) < 1e-9, `earthLocalToLatLon lon round-trips (${lo})`);
+  }
 }
 
 // 3. Sun direction helper
@@ -63,6 +75,26 @@ const ok = (cond, msg) => {
   ok(june.decl / DEG > 22 && june.decl / DEG < 25, 'June solstice declination ~+23.4 deg');
   const sd = sunEciDirection(june.rtasc, june.decl);
   ok(Math.abs(Math.hypot(sd[0], sd[1], sd[2]) - 1) < 1e-9, 'sun direction is unit length');
+}
+
+// 3b. Earth shadow (sunlit test) and sun elevation for visible-pass detection
+{
+  ok(isEciSunlit(7000, 0, 0, 1, 0, 0), 'sunward satellite is sunlit');
+  ok(!isEciSunlit(-7000, 0, 0, 1, 0, 0), 'satellite behind Earth is in shadow');
+  ok(isEciSunlit(-7000, 0, 7000, 1, 0, 0), 'satellite outside shadow cylinder is sunlit');
+  ok(isEciSunlit(0, 0, 7000, 1, 0, 0), 'terminator satellite is sunlit');
+
+  const date = new Date('2026-06-21T12:00:00Z');
+  const gmst = satellite.gstime(date);
+  const sun = satellite.sunPos(satellite.jday(date));
+  const sd = sunEciDirection(sun.rtasc, sun.decl);
+  const AU = 149597870.7;
+  const gd = satellite.eciToGeodetic({ x: sd[0] * AU, y: sd[1] * AU, z: sd[2] * AU }, gmst);
+  const sub = observerFromLatLon(satellite.degreesLat(gd.latitude), satellite.degreesLong(gd.longitude));
+  const elSub = solarElevationDeg(sub, sd, gmst);
+  ok(elSub > 89 && elSub <= 90.0001, `sun near zenith at subsolar point (${elSub.toFixed(2)} deg)`);
+  const anti = observerFromLatLon(-satellite.degreesLat(gd.latitude), satellite.degreesLong(gd.longitude) + 180);
+  ok(solarElevationDeg(anti, sd, gmst) < -89, 'sun below horizon at antipode');
 }
 
 // 4. Formatting helpers
@@ -119,6 +151,31 @@ ok(snap.sats.length > 5_000, `catalog has satellites (${snap.sats.length})`);
 
   // ISS completes ~15-16 revolutions/day, so some horizon crossing exists in 24 h.
   ok(iss.MEAN_MOTION > 15 && iss.MEAN_MOTION < 16.5, 'ISS mean motion plausible');
+}
+
+// 7. Share URL state parsing/building
+{
+  const q = buildShareQuery({ satNorad: 25544, lat: 21.0285, lon: 105.8542, tMs: 1765795200123, speed: 60 });
+  const parsed = parseShareParams(`?${q}`);
+  ok(parsed.satNorad === 25544, 'share sat round-trips');
+  ok(Math.abs(parsed.lat - 21.0285) < 1e-9 && Math.abs(parsed.lon - 105.8542) < 1e-9, 'share lat/lon round-trip');
+  ok(parsed.tMs === 1765795200000, 'share t round-trips to whole seconds');
+  ok(parsed.speed === 60, 'share speed round-trips');
+
+  const iso = parseShareParams('?t=2026-12-15T12:00:00Z&sat=42');
+  ok(iso.tMs === Date.UTC(2026, 11, 15, 12) && iso.satNorad === 42, 'ISO t and sat parse');
+
+  const bad = parseShareParams('?sat=-5&lat=999&lon=abc&t=not-a-date&speed=-1');
+  ok(
+    bad.satNorad === null && bad.lat === null && bad.lon === null && bad.tMs === null && bad.speed === null,
+    'invalid share params ignored',
+  );
+  ok(parseShareParams('?lat=10').lat === null, 'half lat/lon pair ignored');
+  ok(parseShareParams('?t=17000000000000').tMs === null, 'out-of-range t ignored');
+  ok(
+    buildShareQuery({ satNorad: null, lat: 1.23456, lon: -2.5, tMs: null, speed: null }) === 'lat=1.2346&lon=-2.5',
+    'build trims params and rounds lat/lon',
+  );
 }
 
 console.log(`selfcheck passed: ${checks} assertions, ${snap.sats.length} satellites, snapshot ${snap.generatedAt}`);

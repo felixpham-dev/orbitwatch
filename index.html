@@ -51,7 +51,10 @@
         <section class="over-me">
           <div class="section-head">
             <span class="eyebrow">Over me</span>
-            <button id="btn-locate" class="ghost-btn" type="button" title="Use my current location">◎ Locate</button>
+            <div class="head-actions">
+              <button id="btn-pick-obs" class="ghost-btn" type="button" aria-pressed="false" title="Click the globe to set your location">⌖ Pick</button>
+              <button id="btn-locate" class="ghost-btn" type="button" title="Use my current location">◎ Locate</button>
+            </div>
           </div>
           <div class="obs-row">
             <label class="obs-field"><span>Lat</span><input id="obs-lat" type="number" step="0.01" min="-90" max="90" inputmode="decimal" /></label>
@@ -70,6 +73,7 @@
         </div>
         <div id="speeds" class="speeds"></div>
         <button id="btn-now" class="now-btn" type="button">Now</button>
+        <button id="btn-share" class="now-btn share-btn" type="button" title="Copy a link to this view" aria-label="Copy share link">Share</button>
       </div>
 
       <aside id="right-panel" class="panel" aria-label="Satellite details">

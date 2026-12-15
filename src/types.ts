@@ -59,6 +59,8 @@ export interface PassItem {
   riseAz: number;
   peakAz: number;
   setAz: number;
+  /** Sunlit while the observer's sky is dark — potentially visible to the naked eye. */
+  visible: boolean;
 }
 
 export type WorkerRequest =

@@ -4,6 +4,7 @@ import * as satellite from 'satellite.js';
 import { OrbitwatchScene } from './scene.ts';
 import { CATS, CAT_META, categorize } from './lib/categories.ts';
 import { compass16, eciToScene, formatDuration, sunEciDirection } from './lib/orbitMath.ts';
+import { buildShareQuery, parseShareParams } from './lib/shareState.ts';
 import type { Cat, PassItem, SatInfo, SatRecord, Snapshot, VisibleItem, WorkerRequest, WorkerResponse } from './types.ts';
 
 const $ = <T extends HTMLElement>(id: string): T => {
@@ -70,6 +71,7 @@ const searchWrap = $('search-wrap');
 const searchInput = $<HTMLInputElement>('search');
 const searchResults = $('search-results');
 const chipsEl = $('chips');
+const btnPickObs = $<HTMLButtonElement>('btn-pick-obs');
 const btnLocate = $<HTMLButtonElement>('btn-locate');
 const obsLat = $<HTMLInputElement>('obs-lat');
 const obsLon = $<HTMLInputElement>('obs-lon');
@@ -80,6 +82,7 @@ const timeUtc = $('time-utc');
 const timeLocal = $('time-local');
 const speedsEl = $('speeds');
 const btnNow = $<HTMLButtonElement>('btn-now');
+const btnShare = $<HTMLButtonElement>('btn-share');
 const detailsEmpty = $('details-empty');
 const detailsEl = $('details');
 const selName = $('sel-name');
@@ -112,6 +115,11 @@ let visibleDirty = true;
 let firstPositions = false;
 let texturesDone = false;
 let loadingDone = false;
+let sharedSatNorad: number | null = null;
+let pickingObs = false;
+let urlSyncActive = false;
+let urlSyncTimer = 0;
+let shareFeedbackTimer = 0;
 
 function setLoading(text: string, frac: number): void {
   loadingText.textContent = text;
@@ -285,8 +293,11 @@ function onWorkerMessage(msg: WorkerResponse): void {
       setLoading(`Propagating ${state.total.toLocaleString()} orbits…`, 0.72);
       requestPositions(true);
       requestVisibleNow();
-      const iss = state.sats.findIndex((s) => ISS_MATCH.test(s.OBJECT_NAME));
-      if (iss >= 0) selectSatellite(iss);
+      urlSyncActive = true;
+      const fromUrl = sharedSatNorad !== null ? state.sats.findIndex((s) => s.NORAD_CAT_ID === sharedSatNorad) : -1;
+      const target = fromUrl >= 0 ? fromUrl : state.sats.findIndex((s) => ISS_MATCH.test(s.OBJECT_NAME));
+      sharedSatNorad = null;
+      if (target >= 0) selectSatellite(target);
       break;
     }
     case 'positions': {
@@ -350,9 +361,9 @@ function renderPasses(passes: PassItem[]): void {
     .slice(0, 8)
     .map(
       (p) => `
-      <div class="pass">
+      <div class="pass${p.visible ? ' visible' : ''}">
         <div class="pass-main"><b>${esc(fmtPassTime(p.rise, state.simTime))}</b><span class="arrow">→</span><b>${esc(fmtPassTime(p.set, state.simTime))}</b><em>${p.maxEl.toFixed(0)}°</em></div>
-        <div class="pass-sub">${esc(compass16(p.riseAz))} → ${esc(compass16(p.peakAz))} → ${esc(compass16(p.setAz))} · ${formatDuration(p.set - p.rise)}</div>
+        <div class="pass-sub"><span>${esc(compass16(p.riseAz))} → ${esc(compass16(p.peakAz))} → ${esc(compass16(p.setAz))} · ${formatDuration(p.set - p.rise)}</span>${p.visible ? '<span class="pass-vis" title="Sunlit while your sky is dark">Visible</span>' : ''}</div>
       </div>`,
     )
     .join('');
@@ -383,6 +394,7 @@ function selectSatellite(index: number | null): void {
     document.body.classList.remove('has-selection');
     detailsAtSim = -Infinity;
     passesAtSim = -Infinity;
+    scheduleUrlSync();
     return;
   }
   state.selected = index;
@@ -402,6 +414,7 @@ function selectSatellite(index: number | null): void {
   recomputeVisibility();
   requestDetails();
   requestPasses();
+  scheduleUrlSync();
 }
 
 function jumpTo(ms: number): void {
@@ -418,6 +431,7 @@ function jumpTo(ms: number): void {
       requestPasses();
     }
   }
+  scheduleUrlSync();
 }
 
 function setObserver(lat: number, lon: number, fromInput = false): void {
@@ -437,6 +451,7 @@ function setObserver(lat: number, lon: number, fromInput = false): void {
     requestVisibleNow();
     if (state.selected >= 0) requestPasses();
   }
+  scheduleUrlSync();
 }
 
 function applyObserverInputs(): void {
@@ -447,6 +462,67 @@ function applyObserverInputs(): void {
     return;
   }
   setObserver(lat, lon, true);
+}
+
+// --- Shareable URL & globe observer picking ---
+function buildCurrentShareUrl(includeTime: boolean): string {
+  const q = buildShareQuery({
+    satNorad: state.selected >= 0 ? (state.sats[state.selected]?.NORAD_CAT_ID ?? null) : null,
+    lat: state.observer.lat,
+    lon: state.observer.lon,
+    tMs: includeTime ? state.simTime : null,
+    speed: state.speed,
+  });
+  const url = new URL(window.location.href);
+  url.search = q ? `?${q}` : '';
+  return url.toString();
+}
+
+function syncUrl(): void {
+  if (!urlSyncActive) return;
+  const url = buildCurrentShareUrl(!state.playing);
+  if (url !== window.location.href) window.history.replaceState(null, '', url);
+}
+
+function scheduleUrlSync(): void {
+  if (!urlSyncActive) return;
+  window.clearTimeout(urlSyncTimer);
+  urlSyncTimer = window.setTimeout(syncUrl, 250);
+}
+
+async function shareCurrentView(): Promise<void> {
+  const url = buildCurrentShareUrl(true);
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(url);
+    copied = true;
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = url;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand('copy');
+      ta.remove();
+    } catch {
+      copied = false;
+    }
+  }
+  btnShare.textContent = copied ? 'Copied' : 'Copy failed';
+  window.clearTimeout(shareFeedbackTimer);
+  shareFeedbackTimer = window.setTimeout(() => {
+    btnShare.textContent = 'Share';
+  }, 1600);
+}
+
+function setPickingObs(on: boolean): void {
+  pickingObs = on;
+  btnPickObs.classList.toggle('active', on);
+  btnPickObs.setAttribute('aria-pressed', String(on));
+  document.body.classList.toggle('picking-obs', on);
+  if (!on) tooltip.hidden = true;
 }
 
 // --- UI wiring ---
@@ -464,11 +540,14 @@ function setPlaying(playing: boolean): void {
     positionsDirty = true;
     visibleDirty = true;
   }
+  scheduleUrlSync();
 }
 
 function bindEvents(): void {
   btnPlay.addEventListener('click', () => setPlaying(!state.playing));
   btnNow.addEventListener('click', () => jumpTo(Date.now()));
+  btnShare.addEventListener('click', () => void shareCurrentView());
+  btnPickObs.addEventListener('click', () => setPickingObs(!pickingObs));
 
   speedsEl.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-speed]');
@@ -477,6 +556,7 @@ function bindEvents(): void {
     if (!Number.isFinite(v) || v <= 0) return;
     state.speed = v;
     speedsEl.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.classList.toggle('active', Number(b.dataset.speed) === v));
+    scheduleUrlSync();
   });
 
   chipsEl.addEventListener('click', (e) => {
@@ -519,7 +599,12 @@ function bindEvents(): void {
 
   btnClose.addEventListener('click', () => selectSatellite(null));
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.selected >= 0 && document.activeElement !== searchInput) selectSatellite(null);
+    if (e.key !== 'Escape') return;
+    if (pickingObs) {
+      setPickingObs(false);
+      return;
+    }
+    if (state.selected >= 0 && document.activeElement !== searchInput) selectSatellite(null);
   });
 
   obsLat.addEventListener('change', applyObserverInputs);
@@ -560,6 +645,14 @@ function bindEvents(): void {
     downId = -1;
     const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
     if (moved > 5 || performance.now() - downT > 600) return;
+    if (pickingObs) {
+      const hit = scene.pickEarth(e.clientX, e.clientY);
+      if (hit) {
+        setObserver(Number(hit.lat.toFixed(2)), Number(hit.lon.toFixed(2)));
+        setPickingObs(false);
+      }
+      return;
+    }
     const hit = scene.pickSatellite(e.clientX, e.clientY, 14);
     if (hit !== null) selectSatellite(hit);
   });
@@ -568,6 +661,11 @@ function bindEvents(): void {
     const now = performance.now();
     if (now - lastHover < 70) return;
     lastHover = now;
+    if (pickingObs) {
+      tooltip.hidden = true;
+      canvas.style.cursor = '';
+      return;
+    }
     if (e.buttons !== 0) {
       tooltip.hidden = true;
       return;
@@ -640,17 +738,30 @@ function frame(now: number): void {
 
 // --- Boot ---
 async function boot(): Promise<void> {
+  const shared = parseShareParams(window.location.search);
+  if (shared.lat !== null && shared.lon !== null) {
+    state.observer = { lat: shared.lat, lon: shared.lon };
+  } else {
+    try {
+      const saved = JSON.parse(localStorage.getItem(OBS_KEY) ?? 'null') as { lat?: unknown; lon?: unknown } | null;
+      if (saved && typeof saved.lat === 'number' && typeof saved.lon === 'number' && Number.isFinite(saved.lat) && Number.isFinite(saved.lon)) {
+        state.observer = { lat: saved.lat, lon: saved.lon };
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  if (shared.tMs !== null) {
+    state.simTime = shared.tMs;
+    state.playing = false;
+  }
+  const sharedSpeed = shared.speed;
+  if (sharedSpeed !== null && SPEEDS.some((s) => s.v === sharedSpeed)) state.speed = sharedSpeed;
+  sharedSatNorad = shared.satNorad;
+
   buildSpeeds();
   bindEvents();
-
-  try {
-    const saved = JSON.parse(localStorage.getItem(OBS_KEY) ?? 'null') as { lat?: unknown; lon?: unknown } | null;
-    if (saved && typeof saved.lat === 'number' && typeof saved.lon === 'number' && Number.isFinite(saved.lat) && Number.isFinite(saved.lon)) {
-      state.observer = { lat: saved.lat, lon: saved.lon };
-    }
-  } catch {
-    /* ignore */
-  }
+  setPlaying(state.playing);
   obsLat.value = state.observer.lat.toFixed(3);
   obsLon.value = state.observer.lon.toFixed(3);
 

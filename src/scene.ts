@@ -6,7 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { Cat } from './types.ts';
 import { CAT_META } from './lib/categories.ts';
-import { latLonToEarthLocal } from './lib/orbitMath.ts';
+import { earthLocalToLatLon, latLonToEarthLocal } from './lib/orbitMath.ts';
 
 const EARTH_VERT = /* glsl */ `
   varying vec2 vUv;
@@ -209,6 +209,8 @@ export class OrbitwatchScene {
   private selectedIndex = -1;
   private elapsed = 0;
   private readonly _vp = new THREE.Matrix4();
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly _ndc = new THREE.Vector2();
 
   constructor(opts: SceneOptions) {
     this.count = opts.count;
@@ -547,6 +549,31 @@ export class OrbitwatchScene {
       best = i;
     }
     return best >= 0 ? best : null;
+  }
+
+  /** Ray-pick a point on the Earth sphere; returns null when the click misses the globe. */
+  pickEarth(clientX: number, clientY: number): { lat: number; lon: number } | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this._ndc.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.camera.updateMatrixWorld();
+    this.raycaster.setFromCamera(this._ndc, this.camera);
+    const o = this.raycaster.ray.origin;
+    const d = this.raycaster.ray.direction;
+    const a = d.lengthSq();
+    const b = o.dot(d);
+    const c = o.lengthSq() - 1;
+    const disc = b * b - a * c;
+    if (a === 0 || disc < 0) return null;
+    const t = (-b - Math.sqrt(disc)) / a;
+    if (t <= 0) return null;
+    const hx = o.x + d.x * t;
+    const hy = o.y + d.y * t;
+    const hz = o.z + d.z * t;
+    // Undo the Earth group's Y rotation (GMST) to get mesh-local coordinates.
+    const theta = this.earthGroup.rotation.y;
+    const cos = Math.cos(theta);
+    const sin = Math.sin(theta);
+    return earthLocalToLatLon(hx * cos - hz * sin, hy, hx * sin + hz * cos);
   }
 
   projectSatellite(index: number): { x: number; y: number; visible: boolean } {

@@ -55,6 +55,10 @@ input {
 #scene:active {
   cursor: grabbing;
 }
+body.picking-obs #scene,
+body.picking-obs #scene:active {
+  cursor: crosshair;
+}
 .vignette {
   position: fixed;
   inset: 0;
@@ -244,6 +248,15 @@ input {
 .ghost-btn:disabled {
   opacity: 0.5;
   cursor: default;
+}
+.ghost-btn.active {
+  border-color: var(--line-strong);
+  background: rgba(111, 211, 255, 0.14);
+  color: var(--text);
+}
+.head-actions {
+  display: flex;
+  gap: 5px;
 }
 .obs-row {
   display: grid;
@@ -470,6 +483,11 @@ input {
 .now-btn:hover {
   background: rgba(111, 211, 255, 0.1);
 }
+.share-btn {
+  min-width: 64px;
+  padding: 0 10px;
+  color: var(--accent);
+}
 
 /* --- Right panel --- */
 #right-panel {
@@ -643,6 +661,10 @@ input {
   border: 1px solid var(--line);
   background: rgba(5, 9, 19, 0.6);
 }
+.pass.visible {
+  border-color: rgba(255, 200, 87, 0.42);
+  background: rgba(255, 200, 87, 0.055);
+}
 .pass-main {
   display: flex;
   align-items: center;
@@ -666,9 +688,20 @@ input {
 }
 .pass-sub {
   margin-top: 3px;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
   font-family: var(--mono);
   font-size: 9.5px;
   color: var(--dim);
+}
+.pass-vis {
+  color: var(--amber);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 9px;
+  white-space: nowrap;
 }
 
 #attribution {
@@ -854,10 +887,20 @@ input {
     transform: none;
     border-radius: 18px;
     padding: 7px 8px;
-    gap: 8px;
+    gap: 6px;
   }
   .time-local {
     display: none;
+  }
+  .time-utc {
+    font-size: 11px;
+  }
+  .now-btn {
+    padding: 0 9px;
+  }
+  .share-btn {
+    min-width: 0;
+    padding: 0 8px;
   }
   .speeds {
     order: 5;
@@ -870,5 +913,11 @@ input {
   }
   #sat-label {
     display: none;
+  }
+}
+
+@media (max-width: 359px) {
+  #right-panel {
+    bottom: 142px;
   }
 }
