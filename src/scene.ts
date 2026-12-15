@@ -98,6 +98,33 @@ const ATMO_FRAG = /* glsl */ `
   }
 `;
 
+const MOON_VERT = /* glsl */ `
+  varying vec3 vNormalW;
+  varying vec3 vPos;
+  void main() {
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vNormalW = normalize(mat3(modelMatrix) * normal);
+    vPos = position;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const MOON_FRAG = /* glsl */ `
+  uniform vec3 uSunDir;
+  varying vec3 vNormalW;
+  varying vec3 vPos;
+  void main() {
+    vec3 N = normalize(vNormalW);
+    float lit = smoothstep(-0.08, 0.45, dot(N, normalize(uSunDir)));
+    float shade = 0.1 + 0.9 * lit;
+    float grain = sin(vPos.x * 11.0 + vPos.y * 7.0) * sin(vPos.z * 9.0 + 1.7) * sin(vPos.y * 13.0);
+    vec3 base = vec3(0.55, 0.57, 0.62) * (0.86 + 0.14 * grain);
+    gl_FragColor = vec4(base * shade, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
 const SAT_VERT = /* glsl */ `
   attribute vec3 aColor;
   attribute float aAlpha;
@@ -214,6 +241,9 @@ export class OrbitwatchScene {
   private readonly sandboxPreviewLine: THREE.Line;
   private readonly sandboxNodeMarker: THREE.Sprite;
   private readonly sandboxTargetMarker: THREE.Sprite;
+  private readonly sandboxFlash: THREE.Sprite;
+  private flashLife = 0;
+  private readonly moonMesh: THREE.Mesh;
 
   private selectedIndex = -1;
   private elapsed = 0;
@@ -239,7 +269,7 @@ export class OrbitwatchScene {
     this.controls.dampingFactor = 0.07;
     this.controls.enablePan = false;
     this.controls.minDistance = 1.28;
-    this.controls.maxDistance = 40;
+    this.controls.maxDistance = 160;
     this.controls.rotateSpeed = 0.45;
     this.controls.zoomSpeed = 0.65;
     this.controls.target.set(0, 0, 0);
@@ -304,6 +334,14 @@ export class OrbitwatchScene {
     });
     const atmoMesh = new THREE.Mesh(new THREE.SphereGeometry(1.06, 64, 48), atmoMat);
     this.scene.add(atmoMesh);
+
+    // Moon: true ephemeris position, exaggerated visual radius (~2.6×) so it reads at orbital distance.
+    this.moonMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.7, 40, 28),
+      new THREE.ShaderMaterial({ vertexShader: MOON_VERT, fragmentShader: MOON_FRAG, uniforms: { uSunDir: { value: this.sunDir } } }),
+    );
+    this.moonMesh.visible = false;
+    this.scene.add(this.moonMesh);
 
     // --- Stars ---
     this.scene.add(this.buildStars());
@@ -400,6 +438,12 @@ export class OrbitwatchScene {
     );
     this.sandboxVesselDot.scale.set(0.055, 0.055, 1);
     this.sandboxGroup.add(this.sandboxVessel, this.sandboxVesselDot);
+    this.sandboxFlash = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: dotTex, color: new THREE.Color('#ffe9b8'), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, depthTest: false, opacity: 0 }),
+    );
+    this.sandboxFlash.scale.set(0.3, 0.3, 1);
+    this.sandboxFlash.visible = false;
+    this.sandboxGroup.add(this.sandboxFlash);
     const sbPrevGeo = new THREE.BufferGeometry();
     this.sandboxPreviewAttr = new THREE.BufferAttribute(new Float32Array(ORBIT_SAMPLES * 3), 3).setUsage(THREE.DynamicDrawUsage);
     sbPrevGeo.setAttribute('position', this.sandboxPreviewAttr);
@@ -562,7 +606,28 @@ export class OrbitwatchScene {
 
   setSandboxActive(on: boolean): void {
     this.sandboxGroup.visible = on;
+    this.moonMesh.visible = on;
     if (!on) this.sandboxSite.visible = false;
+  }
+
+  setMoonPosition(x: number, y: number, z: number): void {
+    this.moonMesh.position.set(x, y, z);
+  }
+
+  focusOnOrigin(): void {
+    this.controls.target.set(0, 0, 0);
+    this.camera.position.set(0.6, 1.25, 3.7);
+    this.controls.update();
+  }
+
+  focusOnPoint(x: number, y: number, z: number, distance = 5): void {
+    this.controls.target.set(x, y, z);
+    const dx = 0.24;
+    const dy = 0.33;
+    const dz = 1;
+    const len = Math.hypot(dx, dy, dz);
+    this.camera.position.set(x + (dx / len) * distance, y + (dy / len) * distance, z + (dz / len) * distance);
+    this.controls.update();
   }
 
   setSandboxVessel(x: number, y: number, z: number): void {
@@ -611,6 +676,13 @@ export class OrbitwatchScene {
     }
     this.sandboxTargetMarker.position.set(x, y, z);
     this.sandboxTargetMarker.visible = true;
+  }
+
+  sandboxBurnFlash(x: number, y: number, z: number): void {
+    this.sandboxFlash.position.set(x, y, z);
+    this.flashLife = 1;
+    this.sandboxFlash.visible = true;
+    this.sandboxFlash.material.opacity = 1;
   }
 
   private occluded(px: number, py: number, pz: number): boolean {
@@ -724,6 +796,13 @@ export class OrbitwatchScene {
       this.sandboxNodeMarker.scale.set(0.07 * sp, 0.07 * sp, 1);
       const tp = 1 + 0.12 * Math.sin(this.elapsed * 2.4);
       this.sandboxTargetMarker.scale.set(0.075 * tp, 0.075 * tp, 1);
+    }
+    if (this.flashLife > 0) {
+      this.flashLife = Math.max(0, this.flashLife - dt * 2.2);
+      const grow = 0.2 + (1 - this.flashLife) * 0.55;
+      this.sandboxFlash.scale.set(grow, grow, 1);
+      this.sandboxFlash.material.opacity = this.flashLife;
+      this.sandboxFlash.visible = this.flashLife > 0;
     }
     this.controls.update();
     this.composer.render();

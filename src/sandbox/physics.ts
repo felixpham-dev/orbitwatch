@@ -6,6 +6,24 @@ export const MU_EARTH = MU_KM3_S2;
 export const R_EARTH = EARTH_RADIUS_KM;
 export const J2_EARTH = 1.08262668e-3;
 
+export const MU_MOON = 4902.800066;
+export const R_MOON = 1737.4;
+export const MOON_A_KM = 384400;
+export const MOON_E = 0.0549;
+export const MOON_INC = 5.145 * DEG;
+export const MOON_RAAN = 125.08 * DEG;
+export const MOON_ARGP = 318.15 * DEG;
+export const MOON_M0 = 0.35;
+export const MOON_PERIOD_S = 27.321661 * 86400;
+export const MOON_SOI_KM = 66100;
+export const EARTH_SOI_KM = 924000;
+
+export type BodyId = 'earth' | 'moon';
+export interface MoonState {
+  r: Vec3;
+  v: Vec3;
+}
+
 export interface Vec3 {
   x: number;
   y: number;
@@ -302,6 +320,116 @@ export function offsetAlongOrbit(state: State, backKm: number): State {
     };
   };
   return { r: rot(state.r), v: rot(state.v) };
+}
+
+const J2000_MS = Date.UTC(2000, 0, 1, 12, 0, 0);
+
+// shortcut: low-precision Keplerian Moon (fixed mean elements + linear mean anomaly, no perturbations); upgrade to Meeus/ELP if precision matters.
+export function moonStateAt(tMs: number): MoonState {
+  const n = TWO_PI / MOON_PERIOD_S;
+  let M = (MOON_M0 + n * ((tMs - J2000_MS) / 1000)) % TWO_PI;
+  if (M < 0) M += TWO_PI;
+  let E = M;
+  for (let i = 0; i < 12; i++) {
+    const d = (E - MOON_E * Math.sin(E) - M) / (1 - MOON_E * Math.cos(E));
+    E -= d;
+    if (Math.abs(d) < 1e-12) break;
+  }
+  const cosE = Math.cos(E);
+  const sinE = Math.sin(E);
+  const nu = Math.atan2(Math.sqrt(1 - MOON_E * MOON_E) * sinE, cosE - MOON_E);
+  const muEM = MU_EARTH + MU_MOON;
+  return rvFromElements({ a: MOON_A_KM, e: MOON_E, i: MOON_INC, raan: MOON_RAAN, argp: MOON_ARGP, nu }, muEM);
+}
+
+export function stateToMoonFrame(earth: State, moon: MoonState): State {
+  return {
+    r: { x: earth.r.x - moon.r.x, y: earth.r.y - moon.r.y, z: earth.r.z - moon.r.z },
+    v: { x: earth.v.x - moon.v.x, y: earth.v.y - moon.v.y, z: earth.v.z - moon.v.z },
+  };
+}
+
+export function moonStateToEarthFrame(state: State, moon: MoonState): State {
+  return {
+    r: { x: state.r.x + moon.r.x, y: state.r.y + moon.r.y, z: state.r.z + moon.r.z },
+    v: { x: state.v.x + moon.v.x, y: state.v.y + moon.v.y, z: state.v.z + moon.v.z },
+  };
+}
+
+export interface SoiEvent {
+  type: 'enter-moon' | 'exit-moon';
+  tMs: number;
+  primary: BodyId;
+  state: State;
+}
+
+/**
+ * Propagate one primary-frame segment from fromMs to toMs and detect the earliest Moon SOI crossing.
+ * Returns the crossing (handed off to the new primary frame) when one happens before toMs.
+ */
+export function propagateSegment(
+  state: State,
+  primary: BodyId,
+  fromMs: number,
+  toMs: number,
+): { state: State; event: SoiEvent | null } {
+  const dt = toMs - fromMs;
+  if (dt <= 0) {
+    return { state: propagate(state, dt / 1000, primary === 'moon' ? MU_MOON : MU_EARTH), event: null };
+  }
+  if (primary === 'earth') {
+    const end = propagate(state, dt / 1000, MU_EARTH);
+    const moonFrom = moonStateAt(fromMs);
+    const moonTo = moonStateAt(toMs);
+    const dFrom = Math.hypot(state.r.x - moonFrom.r.x, state.r.y - moonFrom.r.y, state.r.z - moonFrom.r.z);
+    const dTo = Math.hypot(end.r.x - moonTo.r.x, end.r.y - moonTo.r.y, end.r.z - moonTo.r.z);
+    if (dFrom > MOON_SOI_KM && dTo < MOON_SOI_KM) {
+      let lo = 0;
+      let hi = dt;
+      const distMinusSoi = (dtMs: number): number => {
+        const st = propagate(state, dtMs / 1000, MU_EARTH);
+        const m = moonStateAt(fromMs + dtMs);
+        return Math.hypot(st.r.x - m.r.x, st.r.y - m.r.y, st.r.z - m.r.z) - MOON_SOI_KM;
+      };
+      for (let i = 0; i < 48; i++) {
+        const mid = (lo + hi) / 2;
+        if (distMinusSoi(mid) > 0) lo = mid;
+        else hi = mid;
+        if (hi - lo < 100) break;
+      }
+      const tEv = fromMs + (lo + hi) / 2;
+      const earthAt = propagate(state, (tEv - fromMs) / 1000, MU_EARTH);
+      const moonAt = moonStateAt(tEv);
+      return {
+        state: end,
+        event: { type: 'enter-moon', tMs: tEv, primary: 'moon', state: stateToMoonFrame(earthAt, moonAt) },
+      };
+    }
+    return { state: end, event: null };
+  }
+
+  const end = propagate(state, dt / 1000, MU_MOON);
+  const dFrom = norm(state.r);
+  const dTo = norm(end.r);
+  if (dFrom < MOON_SOI_KM && dTo > MOON_SOI_KM) {
+    let lo = 0;
+    let hi = dt;
+    const distMinusSoi = (dtMs: number): number => norm(propagate(state, dtMs / 1000, MU_MOON).r) - MOON_SOI_KM;
+    for (let i = 0; i < 48; i++) {
+      const mid = (lo + hi) / 2;
+      if (distMinusSoi(mid) < 0) lo = mid;
+      else hi = mid;
+      if (hi - lo < 100) break;
+    }
+    const tEv = fromMs + (lo + hi) / 2;
+    const moonAt = moonStateAt(tEv);
+    const moonFrameAt = propagate(state, (tEv - fromMs) / 1000, MU_MOON);
+    return {
+      state: end,
+      event: { type: 'exit-moon', tMs: tEv, primary: 'earth', state: moonStateToEarthFrame(moonFrameAt, moonAt) },
+    };
+  }
+  return { state: end, event: null };
 }
 
 export interface J2Rates {

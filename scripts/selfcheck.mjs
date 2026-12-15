@@ -31,6 +31,13 @@ import {
   sampleConic,
   applyBurn,
   offsetAlongOrbit,
+  moonStateAt,
+  stateToMoonFrame,
+  moonStateToEarthFrame,
+  propagateSegment,
+  MU_MOON,
+  MOON_SOI_KM,
+  MOON_PERIOD_S,
 } from '../src/sandbox/physics.ts';
 import { CHALLENGES, evaluateChallenge } from '../src/sandbox/challenges.ts';
 
@@ -377,7 +384,66 @@ ok(snap.sats.length > 5_000, `catalog has satellites (${snap.sats.length})`);
   ok(!evaluateChallenge('catch-iss', geoEl, { distKm: 60, relSpeedKmS: 0.05 }), 'catch-iss rejects 60 km range');
   ok(!evaluateChallenge('catch-iss', geoEl, { distKm: 10, relSpeedKmS: 0.2 }), 'catch-iss rejects 0.2 km/s relative speed');
   ok(!evaluateChallenge('catch-iss', geoEl, null), 'catch-iss needs target data');
-  ok(CHALLENGES.length === 5 && new Set(CHALLENGES.map((c) => c.id)).size === 5, 'five unique challenges defined');
+  ok(CHALLENGES.length === 6 && new Set(CHALLENGES.map((c) => c.id)).size === 6, 'six unique challenges defined');
+  ok(!evaluateChallenge('moon', geoEl, null, 'earth'), 'moon rejects Earth-frame craft');
+  ok(evaluateChallenge('moon', geoEl, null, 'moon'), 'moon accepts Moon-frame craft');
+}
+
+// 10. Moon ephemeris, frame transforms, patched-conic SOI handoff
+{
+  const close = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol * Math.max(1, Math.abs(a), Math.abs(b));
+  const len = (p) => Math.hypot(p.x, p.y, p.z);
+  const vecClose = (st1, st2, tol = 1e-6) =>
+    close(st1.r.x, st2.r.x, tol) && close(st1.r.y, st2.r.y, tol) && close(st1.r.z, st2.r.z, tol) &&
+    close(st1.v.x, st2.v.x, tol) && close(st1.v.y, st2.v.y, tol) && close(st1.v.z, st2.v.z, tol);
+  const t0 = Date.UTC(2026, 11, 15, 12, 0, 0);
+  const m0 = moonStateAt(t0);
+  const dm = len(m0.r);
+  ok(dm > 356000 && dm < 406000, `Moon distance in range (${dm.toFixed(0)} km)`);
+  const vm = len(m0.v);
+  ok(vm > 0.9 && vm < 1.1, `Moon orbital speed plausible (${vm.toFixed(3)} km/s)`);
+  const mOrbit = moonStateAt(t0 + MOON_PERIOD_S * 1000);
+  ok(vecClose(mOrbit, m0, 1e-4), 'Moon ephemeris repeats after one sidereal period');
+
+  const circ = rvFromElements(elementsFromAltitudes(400, 400, 51.6 * DEG, 0, 0, 0));
+  const moonRel = stateToMoonFrame(circ, m0);
+  ok(vecClose(moonStateToEarthFrame(moonRel, m0), circ, 1e-12), 'Earth <-> Moon frame transform round-trips');
+
+  const leo = propagateSegment(circ, 'earth', t0, t0 + 3_600_000);
+  ok(leo.event === null, 'LEO segment has no SOI event');
+  ok(vecClose(leo.state, propagate(circ, 3600, MU_EARTH), 1e-7), 'segment propagation matches plain propagation');
+
+  const mr = m0.r;
+  const mrLen = len(mr);
+  const dir = { x: mr.x / mrLen, y: mr.y / mrLen, z: mr.z / mrLen };
+  const approach = {
+    r: { x: mr.x + dir.x * 90000, y: mr.y + dir.y * 90000, z: mr.z + dir.z * 90000 },
+    v: { x: m0.v.x - dir.x * 0.6, y: m0.v.y - dir.y * 0.6, z: m0.v.z - dir.z * 0.6 },
+  };
+  const entered = propagateSegment(approach, 'earth', t0, t0 + 3 * 86400 * 1000);
+  ok(entered.event !== null && entered.event.type === 'enter-moon' && entered.event.primary === 'moon', 'approach enters Moon SOI');
+  if (entered.event) {
+    ok(Math.abs(len(entered.event.state.r) - MOON_SOI_KM) < 5, 'handoff state sits on the SOI boundary');
+    ok(entered.event.tMs > t0 && entered.event.tMs < t0 + 3 * 86400 * 1000, 'SOI entry time inside interval');
+    const earthAtEv = propagate(approach, (entered.event.tMs - t0) / 1000, MU_EARTH);
+    const moonAtEv = moonStateAt(entered.event.tMs);
+    const backEarth = moonStateToEarthFrame(entered.event.state, moonAtEv);
+    ok(vecClose(backEarth, earthAtEv, 2e-3), 'SOI handoff is continuous in Earth frame');
+  }
+
+  const escaping = { r: { x: 0, y: 30000, z: 0 }, v: { x: 0, y: 2.5, z: 0 } };
+  const exited = propagateSegment(escaping, 'moon', t0, t0 + 12 * 3_600_000);
+  ok(exited.event !== null && exited.event.type === 'exit-moon' && exited.event.primary === 'earth', 'lunar escape exits Moon SOI');
+  if (exited.event) {
+    const moonAtExit = moonStateAt(exited.event.tMs);
+    const dist = Math.hypot(
+      exited.event.state.r.x - moonAtExit.r.x,
+      exited.event.state.r.y - moonAtExit.r.y,
+      exited.event.state.r.z - moonAtExit.r.z,
+    );
+    ok(Math.abs(dist - MOON_SOI_KM) < 5, 'exit handoff sits on the SOI boundary');
+  }
+  ok(MU_MOON > 4000 && MU_MOON < 5000, 'Moon gravitational parameter set');
 }
 
 console.log(`selfcheck passed: ${checks} assertions, ${snap.sats.length} satellites, snapshot ${snap.generatedAt}`);

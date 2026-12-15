@@ -7,14 +7,20 @@ import { DEG, compass16, eciToScene, formatDuration, sunEciDirection } from './l
 import { buildShareQuery, parseShareParams } from './lib/shareState.ts';
 import {
   MU_EARTH,
+  MU_MOON,
   R_EARTH,
+  R_MOON,
   applyBurn,
   elementsFromAltitudes,
   elementsFromRV,
+  moonStateAt,
+  moonStateToEarthFrame,
   offsetAlongOrbit,
   propagate,
+  propagateSegment,
   rvFromElements,
   sampleConic,
+  type BodyId,
   type Elements,
   type State,
 } from './sandbox/physics.ts';
@@ -113,6 +119,7 @@ const sbOutputs = {
   nu: $<HTMLOutputElement>('sb-nu-out'),
 } as const;
 const sbTitle = $('sb-title');
+const sbFrameTag = $('sb-frame-tag');
 const sbTargetTag = $('sb-target-tag');
 const sbChallengeStatus = $('sb-challenge-status');
 const sbChallengeBest = $('sb-challenge-best');
@@ -216,6 +223,7 @@ let sbEditor = { hp: SB_DEFAULT_ALT, ha: SB_DEFAULT_ALT, inc: 51.6, raan: 0, arg
 let sbState0: State | null = null;
 let sbEpochMs = 0;
 let sbCraft: State | null = null;
+let sbPrimary: BodyId = 'earth';
 
 interface SbNode {
   tMs: number;
@@ -746,10 +754,25 @@ function renderSbSliders(): void {
   sbOutputs.nu.textContent = `${Math.round(e.nu)}°`;
 }
 
-function sbToSceneArray(eci: Float32Array): Float32Array {
+function sbMu(): number {
+  return sbPrimary === 'moon' ? MU_MOON : MU_EARTH;
+}
+
+function sbConicToScene(state: State, primary: BodyId, atMs: number): Float32Array {
+  const mu = primary === 'moon' ? MU_MOON : MU_EARTH;
+  const eci = sampleConic(state, SB_ORBIT_SAMPLES, mu);
+  let ox = 0;
+  let oy = 0;
+  let oz = 0;
+  if (primary === 'moon') {
+    const m = moonStateAt(atMs);
+    ox = m.r.x;
+    oy = m.r.y;
+    oz = m.r.z;
+  }
   const out = new Float32Array(eci.length);
   for (let k = 0; k < eci.length; k += 3) {
-    const [x, y, z] = eciToScene(eci[k], eci[k + 1], eci[k + 2]);
+    const [x, y, z] = eciToScene(eci[k] + ox, eci[k + 1] + oy, eci[k + 2] + oz);
     out[k] = x;
     out[k + 1] = y;
     out[k + 2] = z;
@@ -757,27 +780,43 @@ function sbToSceneArray(eci: Float32Array): Float32Array {
   return out;
 }
 
+function sbSetFrameTag(): void {
+  sbFrameTag.textContent = sbPrimary === 'moon' ? 'Moon frame' : 'Earth frame';
+}
+
 function sbPlaceCraft(st: State): void {
-  const p = eciToScene(st.r.x, st.r.y, st.r.z);
+  let rx = st.r.x;
+  let ry = st.r.y;
+  let rz = st.r.z;
+  if (sbPrimary === 'moon') {
+    const m = moonStateAt(state.simTime);
+    rx += m.r.x;
+    ry += m.r.y;
+    rz += m.r.z;
+  }
+  const p = eciToScene(rx, ry, rz);
   scene.setSandboxVessel(p[0], p[1], p[2]);
 }
 
 function sbRenderTelemetry(st: State): void {
-  const el = elementsFromRV(st, MU_EARTH);
+  const mu = sbMu();
+  const bodyR = sbPrimary === 'moon' ? R_MOON : R_EARTH;
+  const el = elementsFromRV(st, mu);
   const rMag = Math.hypot(st.r.x, st.r.y, st.r.z);
   const vMag = Math.hypot(st.v.x, st.v.y, st.v.z);
-  const e = Math.min(el.e, 0.9999); // circular UI noise guard for perigee/apogee readouts
   const a = el.a;
-  const per = a * (1 - e) - R_EARTH;
-  const apo = a * (1 + e) - R_EARTH;
-  const periodMin = Number.isFinite(a) && a > 0 ? (2 * Math.PI * Math.sqrt((a * a * a) / MU_EARTH)) / 60 : NaN;
+  const bound = el.e >= 0 && el.e < 1 && Number.isFinite(a) && a > 0;
+  const eForApsides = bound ? Math.min(el.e, 0.9999) : el.e; // circular UI noise guard for perigee/apogee readouts
+  const per = Number.isFinite(a) ? a * (1 - eForApsides) - bodyR : NaN;
+  const apo = bound ? a * (1 + eForApsides) - bodyR : NaN;
+  const periodMin = bound ? (2 * Math.PI * Math.sqrt((a * a * a) / mu)) / 60 : NaN;
   const normDeg = (rad: number): number => (((rad / DEG) % 360) + 360) % 360;
   const burnCost = sbNode ? sbDvCostMps() : 0;
   const rows: Array<[string, string]> = [
-    ['Altitude', `${(rMag - R_EARTH).toFixed(0)} km`],
+    ['Altitude', `${(rMag - bodyR).toFixed(0)} km`],
     ['Speed', `${vMag.toFixed(2)} km/s`],
-    ['Perigee', `${per.toFixed(0)} km`],
-    ['Apogee', `${apo.toFixed(0)} km`],
+    ['Perigee', Number.isFinite(per) ? `${per.toFixed(0)} km` : '—'],
+    ['Apogee', Number.isFinite(apo) ? `${apo.toFixed(0)} km` : '—'],
     ['Eccentricity', el.e.toFixed(4)],
     ['Inclination', `${(el.i / DEG).toFixed(2)}°`],
     ['RAAN', `${normDeg(el.raan).toFixed(1)}°`],
@@ -792,14 +831,16 @@ function sbRenderTelemetry(st: State): void {
     .join('');
 }
 
-function sbApplyState(st: State): void {
+function sbApplyState(st: State, primary: BodyId = 'earth'): void {
   if (sbNode) sbCancelNode();
   sbState0 = st;
   sbEpochMs = state.simTime;
   sbCraft = st;
+  sbPrimary = primary;
   sbTargetDirty = true;
-  scene.setSandboxOrbit(sbToSceneArray(sampleConic(st, SB_ORBIT_SAMPLES)));
+  scene.setSandboxOrbit(sbConicToScene(st, primary, state.simTime));
   sbPlaceCraft(st);
+  sbSetFrameTag();
   sbRenderTelemetry(st);
 }
 
@@ -810,12 +851,44 @@ function sbApplyEditor(): void {
 
 function sbUpdateCraft(): void {
   if (!sbState0) return;
-  const st = propagate(sbState0, (state.simTime - sbEpochMs) / 1000, MU_EARTH);
-  sbCraft = st;
-  sbPlaceCraft(st);
+  const targetMs = state.simTime;
+  if (targetMs < sbEpochMs) {
+    const st = propagate(sbState0, (targetMs - sbEpochMs) / 1000, sbMu());
+    sbCraft = st;
+    sbPlaceCraft(st);
+    return;
+  }
+  const res = propagateSegment(sbState0, sbPrimary, sbEpochMs, targetMs);
+  if (res.event) {
+    state.simTime = res.event.tMs;
+    sbState0 = res.event.state;
+    sbEpochMs = res.event.tMs;
+    sbPrimary = res.event.primary;
+    sbCraft = res.event.state;
+    scene.setSandboxOrbit(sbConicToScene(sbCraft, sbPrimary, state.simTime));
+    sbPlaceCraft(sbCraft);
+    sbSetFrameTag();
+    setPlaying(false);
+    sbTargetDirty = true;
+    if (sbPrimary === 'moon') {
+      const m = moonStateAt(state.simTime);
+      const [mx, my, mz] = eciToScene(m.r.x, m.r.y, m.r.z);
+      scene.focusOnPoint(mx, my, mz, 14);
+    } else {
+      scene.focusOnOrigin();
+    }
+    if (sbNode) sbRefreshNodePreview();
+    sbRenderTelemetry(sbCraft);
+    sbCheckChallenge(sbCraft, null, res.event.tMs);
+    sbRenderChallengeStatus();
+    return;
+  }
+  sbCraft = res.state;
+  sbPlaceCraft(res.state);
   if (sbChallengeId && !sbChallengeDone && !sbChallengeFailed) {
-    const rm = Math.hypot(st.r.x, st.r.y, st.r.z);
-    if (rm < R_EARTH) sbFailChallenge('Impacted Earth — the orbit intersects the surface.', state.simTime);
+    const rm = Math.hypot(res.state.r.x, res.state.r.y, res.state.r.z);
+    const bodyR = sbPrimary === 'moon' ? R_MOON : R_EARTH;
+    if (rm < bodyR) sbFailChallenge(sbPrimary === 'moon' ? 'Impacted the Moon.' : 'Impacted Earth — the orbit intersects the surface.', state.simTime);
   }
 }
 
@@ -892,7 +965,7 @@ function sbDvCostMps(): number {
 
 function sbNodeStateAt(): State | null {
   if (!sbNode || !sbState0) return null;
-  return propagate(sbState0, (sbNode.tMs - sbEpochMs) / 1000, MU_EARTH);
+  return propagate(sbState0, (sbNode.tMs - sbEpochMs) / 1000, sbMu());
 }
 
 function sbRefreshNodePreview(): void {
@@ -907,11 +980,20 @@ function sbRefreshNodePreview(): void {
     scene.setSandboxNode(null);
     return;
   }
-  const p = eciToScene(st.r.x, st.r.y, st.r.z);
+  let rx = st.r.x;
+  let ry = st.r.y;
+  let rz = st.r.z;
+  if (sbPrimary === 'moon') {
+    const m = moonStateAt(sbNode.tMs);
+    rx += m.r.x;
+    ry += m.r.y;
+    rz += m.r.z;
+  }
+  const p = eciToScene(rx, ry, rz);
   scene.setSandboxNode(p[0], p[1], p[2]);
   if (sbDvCostMps() > 0.5) {
-    const after = applyBurn(st, { progradeMps: sbNode.progradeMps, normalMps: sbNode.normalMps }, MU_EARTH);
-    scene.setSandboxPreview(sbToSceneArray(sampleConic(after, SB_ORBIT_SAMPLES)));
+    const after = applyBurn(st, { progradeMps: sbNode.progradeMps, normalMps: sbNode.normalMps }, sbMu());
+    scene.setSandboxPreview(sbConicToScene(after, sbPrimary, sbNode.tMs));
   } else {
     scene.setSandboxPreview(null);
   }
@@ -984,8 +1066,8 @@ function sbExecuteBurn(): void {
   const cost = sbDvCostMps();
   if (cost > sbBudgetLeft + 1e-6) return;
   const node = sbNode;
-  const atNode = propagate(sbState0, (node.tMs - sbEpochMs) / 1000, MU_EARTH);
-  const after = applyBurn(atNode, { progradeMps: node.progradeMps, normalMps: node.normalMps }, MU_EARTH);
+  const atNode = propagate(sbState0, (node.tMs - sbEpochMs) / 1000, sbMu());
+  const after = applyBurn(atNode, { progradeMps: node.progradeMps, normalMps: node.normalMps }, sbMu());
   sbBudgetLeft = Math.max(0, sbBudgetLeft - cost);
   sbState0 = after;
   sbEpochMs = node.tMs;
@@ -995,8 +1077,21 @@ function sbExecuteBurn(): void {
   scene.setSandboxPreview(null);
   scene.setSandboxNode(null);
   renderSbNodeUi();
-  scene.setSandboxOrbit(sbToSceneArray(sampleConic(after, SB_ORBIT_SAMPLES)));
+  scene.setSandboxOrbit(sbConicToScene(after, sbPrimary, node.tMs));
   sbPlaceCraft(after);
+  {
+    let fx = after.r.x;
+    let fy = after.r.y;
+    let fz = after.r.z;
+    if (sbPrimary === 'moon') {
+      const m = moonStateAt(node.tMs);
+      fx += m.r.x;
+      fy += m.r.y;
+      fz += m.r.z;
+    }
+    const [sx, sy, sz] = eciToScene(fx, fy, fz);
+    scene.sandboxBurnFlash(sx, sy, sz);
+  }
   sbTargetDirty = true;
   sbRenderTelemetry(after);
   sbCheckChallenge(after, null, node.tMs);
@@ -1101,7 +1196,8 @@ async function sbTrackTargetNow(): Promise<void> {
   const [x, y, z] = eciToScene(st.r.x, st.r.y, st.r.z);
   scene.setSandboxTarget(x, y, z);
   if (!sbState0) return;
-  const craftAtT = propagate(sbState0, (t - sbEpochMs) / 1000, MU_EARTH);
+  let craftAtT = propagate(sbState0, (t - sbEpochMs) / 1000, sbMu());
+  if (sbPrimary === 'moon') craftAtT = moonStateToEarthFrame(craftAtT, moonStateAt(t));
   const rel = sbRelativeState(craftAtT, st.r, st.v);
   sbTargetRel = { ...rel, t };
   sbCheckChallenge(craftAtT, rel, t);
@@ -1111,8 +1207,8 @@ function sbCheckChallenge(craft: State, rel: TargetRel | null, tMs: number): voi
   if (!sbChallengeId || sbChallengeDone || sbChallengeFailed || mode !== 'sandbox') return;
   const id = sbChallengeId;
   if (id === 'catch-iss' && rel === null) return;
-  const el = elementsFromRV(craft, MU_EARTH);
-  if (evaluateChallenge(id, el, rel)) sbCompleteChallenge(tMs);
+  const el = elementsFromRV(craft, sbMu());
+  if (evaluateChallenge(id, el, rel, sbPrimary)) sbCompleteChallenge(tMs);
 }
 
 function sbCompleteChallenge(tMs: number): void {
@@ -1169,6 +1265,7 @@ function sbStartFreeFlight(): void {
   sbTitle.textContent = 'Free flight';
   sbChallengeStatus.hidden = true;
   scene.setSandboxSite(SB_SITES[sbSiteIndex].lat, SB_SITES[sbSiteIndex].lon);
+  scene.focusOnOrigin();
 }
 
 function sbStartChallenge(id: ChallengeId): void {
@@ -1192,12 +1289,13 @@ function sbStartChallenge(id: ChallengeId): void {
     const st = rvFromElements(el, MU_EARTH);
     sbEditorFromElements(el);
     sbApplyState(st);
+    scene.focusOnOrigin();
     sbChallengeStartMs = state.simTime;
     sbTargetDirty = true;
     sbUpdateControlLocks();
     updateChallengeDesc();
     sbRenderChallengeStatus();
-  } else {
+  } else if (def.start.kind === 'catch-iss') {
     const backKm = def.start.backKm;
     const issIdx = state.sats.findIndex((s) => ISS_MATCH.test(s.OBJECT_NAME));
     if (issIdx < 0) {
@@ -1217,6 +1315,7 @@ function sbStartChallenge(id: ChallengeId): void {
       const el = elementsFromRV(start, MU_EARTH);
       sbEditorFromElements(el);
       sbApplyState(start);
+      scene.focusOnOrigin();
       sbChallengeStartMs = state.simTime;
       sbSetTarget(issIdx, true);
       sbTargetDirty = true;
@@ -1224,6 +1323,41 @@ function sbStartChallenge(id: ChallengeId): void {
       updateChallengeDesc();
       sbRenderChallengeStatus();
     })();
+  } else {
+    const { offsetKm, relSpeedKmS } = def.start;
+    const moon = moonStateAt(state.simTime);
+    const rm = Math.hypot(moon.r.x, moon.r.y, moon.r.z) || 1;
+    const R = { x: moon.r.x / rm, y: moon.r.y / rm, z: moon.r.z / rm };
+    const vr = moon.v.x * R.x + moon.v.y * R.y + moon.v.z * R.z;
+    let T = { x: moon.v.x - R.x * vr, y: moon.v.y - R.y * vr, z: moon.v.z - R.z * vr };
+    const tm = Math.hypot(T.x, T.y, T.z) || 1;
+    T = { x: T.x / tm, y: T.y / tm, z: T.z / tm };
+    // Offset sideways from the Earth-Moon line so the craft gets a hyperbolic flyby, not a head-on hit.
+    const bx = R.x + 0.5 * T.x;
+    const by = R.y + 0.5 * T.y;
+    const bz = R.z + 0.5 * T.z;
+    const bm = Math.hypot(bx, by, bz) || 1;
+    const st: State = {
+      r: {
+        x: moon.r.x + (bx / bm) * offsetKm,
+        y: moon.r.y + (by / bm) * offsetKm,
+        z: moon.r.z + (bz / bm) * offsetKm,
+      },
+      v: {
+        x: moon.v.x - R.x * relSpeedKmS,
+        y: moon.v.y - R.y * relSpeedKmS,
+        z: moon.v.z - R.z * relSpeedKmS,
+      },
+    };
+    sbEditorFromElements(elementsFromRV(st, MU_EARTH));
+    sbApplyState(st, 'earth');
+    const [mx, my, mz] = eciToScene(moon.r.x, moon.r.y, moon.r.z);
+    scene.focusOnPoint(mx, my, mz, 22);
+    sbChallengeStartMs = state.simTime;
+    sbTargetDirty = true;
+    sbUpdateControlLocks();
+    updateChallengeDesc();
+    sbRenderChallengeStatus();
   }
   sbUpdateControlLocks();
   updateChallengeDesc();
@@ -1574,7 +1708,12 @@ function frame(now: number): void {
   const sunEci = sunEciDirection(sp.rtasc, sp.decl);
   const sunScene = eciToScene(sunEci[0], sunEci[1], sunEci[2]);
   scene.setSky(gmst, sunScene);
-  if (mode === 'sandbox') sbUpdateCraft();
+  if (mode === 'sandbox') {
+    const moon = moonStateAt(state.simTime);
+    const [mx, my, mz] = eciToScene(moon.r.x, moon.r.y, moon.r.z);
+    scene.setMoonPosition(mx, my, mz);
+    sbUpdateCraft();
+  }
 
   if (state.ready && (state.playing || positionsDirty)) requestPositions();
 
