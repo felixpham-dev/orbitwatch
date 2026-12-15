@@ -210,6 +210,10 @@ export class OrbitwatchScene {
   private readonly sandboxVessel: THREE.Sprite;
   private readonly sandboxVesselDot: THREE.Sprite;
   private readonly sandboxSite: THREE.Sprite;
+  private readonly sandboxPreviewAttr: THREE.BufferAttribute;
+  private readonly sandboxPreviewLine: THREE.Line;
+  private readonly sandboxNodeMarker: THREE.Sprite;
+  private readonly sandboxTargetMarker: THREE.Sprite;
 
   private selectedIndex = -1;
   private elapsed = 0;
@@ -396,6 +400,28 @@ export class OrbitwatchScene {
     );
     this.sandboxVesselDot.scale.set(0.055, 0.055, 1);
     this.sandboxGroup.add(this.sandboxVessel, this.sandboxVesselDot);
+    const sbPrevGeo = new THREE.BufferGeometry();
+    this.sandboxPreviewAttr = new THREE.BufferAttribute(new Float32Array(ORBIT_SAMPLES * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    sbPrevGeo.setAttribute('position', this.sandboxPreviewAttr);
+    this.sandboxPreviewLine = new THREE.Line(
+      sbPrevGeo,
+      new THREE.LineBasicMaterial({ color: 0x6fd3ff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    this.sandboxPreviewLine.frustumCulled = false;
+    this.sandboxPreviewLine.visible = false;
+    this.sandboxGroup.add(this.sandboxPreviewLine);
+    this.sandboxNodeMarker = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: ringTex, color: new THREE.Color('#6fd3ff'), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
+    );
+    this.sandboxNodeMarker.scale.set(0.07, 0.07, 1);
+    this.sandboxNodeMarker.visible = false;
+    this.sandboxGroup.add(this.sandboxNodeMarker);
+    this.sandboxTargetMarker = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: ringTex, color: new THREE.Color('#ff7b9c'), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
+    );
+    this.sandboxTargetMarker.scale.set(0.075, 0.075, 1);
+    this.sandboxTargetMarker.visible = false;
+    this.sandboxGroup.add(this.sandboxTargetMarker);
     this.scene.add(this.sandboxGroup);
     this.sandboxSite = new THREE.Sprite(
       new THREE.SpriteMaterial({ map: ringTex, color: new THREE.Color('#ffc857'), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
@@ -559,6 +585,34 @@ export class OrbitwatchScene {
     this.sandboxSite.visible = true;
   }
 
+  setSandboxPreview(positions: Float32Array | null): void {
+    if (!positions) {
+      this.sandboxPreviewLine.visible = false;
+      return;
+    }
+    (this.sandboxPreviewAttr.array as Float32Array).set(positions);
+    this.sandboxPreviewAttr.needsUpdate = true;
+    this.sandboxPreviewLine.visible = true;
+  }
+
+  setSandboxNode(x: number | null, y = 0, z = 0): void {
+    if (x === null) {
+      this.sandboxNodeMarker.visible = false;
+      return;
+    }
+    this.sandboxNodeMarker.position.set(x, y, z);
+    this.sandboxNodeMarker.visible = true;
+  }
+
+  setSandboxTarget(x: number | null, y = 0, z = 0): void {
+    if (x === null) {
+      this.sandboxTargetMarker.visible = false;
+      return;
+    }
+    this.sandboxTargetMarker.position.set(x, y, z);
+    this.sandboxTargetMarker.visible = true;
+  }
+
   private occluded(px: number, py: number, pz: number): boolean {
     const c = this.camera.position;
     const dx = px - c.x;
@@ -667,6 +721,9 @@ export class OrbitwatchScene {
       const sp = 1 + 0.16 * Math.sin(this.elapsed * 3.6);
       this.sandboxVessel.scale.set(0.09 * sp, 0.09 * sp, 1);
       this.sandboxSite.scale.set(0.075 * sp, 0.075 * sp, 1);
+      this.sandboxNodeMarker.scale.set(0.07 * sp, 0.07 * sp, 1);
+      const tp = 1 + 0.12 * Math.sin(this.elapsed * 2.4);
+      this.sandboxTargetMarker.scale.set(0.075 * tp, 0.075 * tp, 1);
     }
     this.controls.update();
     this.composer.render();

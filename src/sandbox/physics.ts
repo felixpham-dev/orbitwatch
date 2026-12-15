@@ -253,6 +253,57 @@ export function propagate(state: State, dtSeconds: number, mu = MU_EARTH): State
   return { r, v };
 }
 
+export interface DeltaV {
+  progradeMps: number;
+  normalMps: number;
+  radialMps?: number;
+}
+
+/** Apply an impulsive manoeuvre in the RTN/LVLH frame (prograde T, orbit normal N, radial R). */
+export function applyBurn(state: State, dv: DeltaV, _mu = MU_EARTH): State {
+  const { r, v } = state;
+  const rm = norm(r);
+  const h = cross(r, v);
+  const hm = norm(h);
+  if (!(rm > 0) || !(hm > 0)) return { r: { ...r }, v: { ...v } };
+  const R = { x: r.x / rm, y: r.y / rm, z: r.z / rm };
+  const N = { x: h.x / hm, y: h.y / hm, z: h.z / hm };
+  const T = cross(N, R);
+  const dp = dv.progradeMps / 1000;
+  const dn = dv.normalMps / 1000;
+  const dr = (dv.radialMps ?? 0) / 1000;
+  return {
+    r: { ...r },
+    v: {
+      x: v.x + dp * T.x + dn * N.x + dr * R.x,
+      y: v.y + dp * T.y + dn * N.y + dr * R.y,
+      z: v.z + dp * T.z + dn * N.z + dr * R.z,
+    },
+  };
+}
+
+/** Move a state backwards along its orbit by `backKm` of arc length (used for catch-up starts). */
+export function offsetAlongOrbit(state: State, backKm: number): State {
+  const rm = norm(state.r);
+  const h = cross(state.r, state.v);
+  const hm = norm(h);
+  if (!(rm > 0) || !(hm > 0)) return { r: { ...state.r }, v: { ...state.v } };
+  const k = { x: h.x / hm, y: h.y / hm, z: h.z / hm };
+  const angle = -backKm / rm;
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  const rot = (w: Vec3): Vec3 => {
+    const kv = dot(k, w);
+    const kxv = cross(k, w);
+    return {
+      x: w.x * c + kxv.x * s + k.x * kv * (1 - c),
+      y: w.y * c + kxv.y * s + k.y * kv * (1 - c),
+      z: w.z * c + kxv.z * s + k.z * kv * (1 - c),
+    };
+  };
+  return { r: rot(state.r), v: rot(state.v) };
+}
+
 export interface J2Rates {
   raanDot: number;
   argpDot: number;

@@ -29,7 +29,10 @@ import {
   propagate,
   j2Rates,
   sampleConic,
+  applyBurn,
+  offsetAlongOrbit,
 } from '../src/sandbox/physics.ts';
+import { CHALLENGES, evaluateChallenge } from '../src/sandbox/challenges.ts';
 
 let checks = 0;
 const ok = (cond, msg) => {
@@ -295,6 +298,86 @@ ok(snap.sats.length > 5_000, `catalog has satellites (${snap.sats.length})`);
     circMax = Math.max(circMax, rr);
   }
   ok(close(circMin, 7000, 1e-4) && close(circMax, 7000, 1e-4), 'circular conic sample stays on circle');
+}
+
+// 9. Sandbox manoeuvre burns, catch-up offset, challenge rules
+{
+  const close = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol * Math.max(1, Math.abs(a), Math.abs(b));
+  const len = (p) => Math.hypot(p.x, p.y, p.z);
+  const vecClose = (st1, st2, tol = 1e-6) =>
+    close(st1.r.x, st2.r.x, tol) && close(st1.r.y, st2.r.y, tol) && close(st1.r.z, st2.r.z, tol) &&
+    close(st1.v.x, st2.v.x, tol) && close(st1.v.y, st2.v.y, tol) && close(st1.v.z, st2.v.z, tol);
+  const energy = (st) => (st.v.x ** 2 + st.v.y ** 2 + st.v.z ** 2) / 2 - MU_EARTH / len(st.r);
+  const hMag = (st) => {
+    const { r, v } = st;
+    return Math.hypot(r.y * v.z - r.z * v.y, r.z * v.x - r.x * v.z, r.x * v.y - r.y * v.x);
+  };
+
+  const circ = rvFromElements(elementsFromAltitudes(400, 400, 51.6 * DEG, 0, 0, 0));
+  const v0 = len(circ.v);
+  ok(vecClose(applyBurn(circ, { progradeMps: 0, normalMps: 0 }), circ, 1e-12), 'zero burn leaves state unchanged');
+
+  const pro = applyBurn(circ, { progradeMps: 100, normalMps: 0 });
+  ok(close(len(pro.v), v0 + 0.1, 1e-6), 'prograde burn adds 100 m/s along velocity');
+  ok(energy(pro) > energy(circ), 'prograde burn raises orbital energy');
+  const proEl = elementsFromRV(pro);
+  ok(proEl.e > 0.005 && close(proEl.a * (1 - proEl.e) - R_EARTH, 400, 0.01), 'prograde burn at circular point sets perigee there');
+  ok(proEl.a * (1 + proEl.e) - R_EARTH > 500, 'prograde burn raises apogee');
+
+  const nor = applyBurn(circ, { progradeMps: 0, normalMps: 500 });
+  ok(close(len(nor.v), Math.hypot(v0, 0.5), 1e-6), 'normal burn adds orthogonal 500 m/s');
+  ok(close(hMag(nor), hMag(circ) * (Math.hypot(v0, 0.5) / v0), 1e-6), 'normal burn tilts orbital plane');
+  ok(elementsFromRV(nor).e > 0, 'normal burn yields valid elements');
+
+  const rad = applyBurn(circ, { progradeMps: 0, normalMps: 0, radialMps: 100 });
+  ok(close(len(rad.v), Math.hypot(v0, 0.1), 1e-6), 'radial burn adds orthogonal 100 m/s');
+  ok(close(hMag(rad), hMag(circ), 1e-9), 'radial burn leaves angular momentum unchanged');
+  ok(elementsFromRV(rad).e > 1e-4, 'radial burn induces eccentricity');
+
+  const behind = offsetAlongOrbit(circ, 100);
+  ok(close(len(behind.r), len(circ.r), 1e-9), 'offsetAlongOrbit keeps radius');
+  ok(close(len(behind.v), v0, 1e-9), 'offsetAlongOrbit keeps speed');
+  const hHat = { x: 0, y: 0, z: 1 }; // circular 51.6° orbit is not equatorial; compute real unit h instead
+  {
+    const { r, v } = circ;
+    const h = { x: r.y * v.z - r.z * v.y, y: r.z * v.x - r.x * v.z, z: r.x * v.y - r.y * v.x };
+    const hm = len(h);
+    hHat.x = h.x / hm;
+    hHat.y = h.y / hm;
+    hHat.z = h.z / hm;
+  }
+  const cr = {
+    x: behind.r.y * circ.r.z - behind.r.z * circ.r.y,
+    y: behind.r.z * circ.r.x - behind.r.x * circ.r.z,
+    z: behind.r.x * circ.r.y - behind.r.y * circ.r.x,
+  };
+  ok((cr.x * hHat.x + cr.y * hHat.y + cr.z * hHat.z) > 0, 'offsetAlongOrbit places state behind along velocity');
+  const cosAng = (behind.r.x * circ.r.x + behind.r.y * circ.r.y + behind.r.z * circ.r.z) / (len(behind.r) * len(circ.r));
+  ok(close(Math.acos(cosAng), 100 / len(circ.r), 0.01), 'offsetAlongOrbit angle matches arc length');
+  const beEl = elementsFromRV(behind);
+  const ciEl = elementsFromRV(circ);
+  ok(close(beEl.a, ciEl.a, 1e-6) && close(beEl.i, ciEl.i, 1e-7), 'offsetAlongOrbit preserves orbit shape and plane');
+
+  const alt = (hp, ha, incDeg = 51.6) => elementsFromAltitudes(hp, ha, incDeg * DEG, 0, 0, 0);
+  ok(!evaluateChallenge('orbit-101', alt(150, 350), null), 'orbit-101 rejects start orbit');
+  ok(evaluateChallenge('orbit-101', alt(300, 500), null), 'orbit-101 accepts circularized orbit');
+  ok(!evaluateChallenge('orbit-101', alt(400, 700), null), 'orbit-101 rejects apogee above 600 km');
+  ok(!evaluateChallenge('polar', alt(400, 400, 51.6), null), 'polar rejects default inclination');
+  ok(evaluateChallenge('polar', alt(400, 400, 88.5), null), 'polar accepts inclination 88.5 deg');
+  ok(!evaluateChallenge('polar', alt(400, 400, 87.9), null), 'polar rejects inclination 87.9 deg');
+  const geoEl = { a: 42164, e: 0.01, i: 1 * DEG, raan: 0, argp: 0, nu: 0 };
+  ok(evaluateChallenge('geo', geoEl, null), 'geo accepts near-GEO orbit');
+  ok(!evaluateChallenge('geo', { ...geoEl, e: 0.03 }, null), 'geo rejects eccentricity above 0.02');
+  ok(!evaluateChallenge('geo', { ...geoEl, i: 3 * DEG }, null), 'geo rejects inclination above 2 deg');
+  ok(!evaluateChallenge('geo', { ...geoEl, a: 41500 }, null), 'geo rejects wrong semi-major axis');
+  ok(!evaluateChallenge('deorbit', alt(400, 400), null), 'deorbit rejects 400 km circular');
+  ok(evaluateChallenge('deorbit', alt(50, 400), null), 'deorbit accepts perigee 50 km');
+  ok(!evaluateChallenge('deorbit', alt(100, 400), null), 'deorbit rejects perigee 100 km');
+  ok(evaluateChallenge('catch-iss', geoEl, { distKm: 10, relSpeedKmS: 0.05 }), 'catch-iss accepts close slow approach');
+  ok(!evaluateChallenge('catch-iss', geoEl, { distKm: 60, relSpeedKmS: 0.05 }), 'catch-iss rejects 60 km range');
+  ok(!evaluateChallenge('catch-iss', geoEl, { distKm: 10, relSpeedKmS: 0.2 }), 'catch-iss rejects 0.2 km/s relative speed');
+  ok(!evaluateChallenge('catch-iss', geoEl, null), 'catch-iss needs target data');
+  ok(CHALLENGES.length === 5 && new Set(CHALLENGES.map((c) => c.id)).size === 5, 'five unique challenges defined');
 }
 
 console.log(`selfcheck passed: ${checks} assertions, ${snap.sats.length} satellites, snapshot ${snap.generatedAt}`);

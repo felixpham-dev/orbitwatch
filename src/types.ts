@@ -51,6 +51,11 @@ export interface VisibleItem {
   rangeKm: number;
 }
 
+export interface EciState {
+  r: { x: number; y: number; z: number };
+  v: { x: number; y: number; z: number };
+}
+
 export interface PassItem {
   rise: number;
   peak: number;
@@ -68,11 +73,13 @@ export type WorkerRequest =
   | { type: 'positions'; t: number; seq: number }
   | { type: 'details'; index: number; t: number; seq: number }
   | { type: 'visibleNow'; t: number; lat: number; lon: number; seq: number }
-  | { type: 'passes'; index: number; t: number; lat: number; lon: number; hours: number; seq: number };
+  | { type: 'passes'; index: number; t: number; lat: number; lon: number; hours: number; seq: number }
+  | { type: 'satState'; index: number; t: number; seq: number };
 
 export type WorkerResponse =
   | { type: 'ready'; count: number }
   | { type: 'positions'; t: number; seq: number; positions: Float32Array }
   | { type: 'details'; t: number; seq: number; info: SatInfo; orbit: Float32Array; groundTrack: Float32Array }
   | { type: 'visibleNow'; t: number; seq: number; items: VisibleItem[] }
-  | { type: 'passes'; t: number; seq: number; index: number; passes: PassItem[] };
+  | { type: 'passes'; t: number; seq: number; index: number; passes: PassItem[] }
+  | { type: 'satState'; t: number; seq: number; index: number; state: EciState | null };

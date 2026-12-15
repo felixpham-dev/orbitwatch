@@ -72,6 +72,12 @@
 
         <section id="sb-left" class="sb-left" hidden aria-label="Orbital sandbox controls">
           <div class="sb-section">
+            <div class="section-head"><span class="eyebrow">Mission</span><span id="sb-challenge-best" class="hint"></span></div>
+            <select id="sb-challenge" class="sb-select" aria-label="Mission"></select>
+            <p id="sb-challenge-desc" class="sb-note"></p>
+            <button id="sb-challenge-start" class="sb-btn" type="button">Start free flight</button>
+          </div>
+          <div class="sb-section">
             <div class="section-head"><span class="eyebrow">Launch site</span><span class="hint">due-east · 400 km</span></div>
             <select id="sb-site" class="sb-select" aria-label="Launch site"></select>
             <button id="sb-launch" class="sb-btn" type="button">Launch from site</button>
@@ -86,6 +92,31 @@
               <label class="sb-slider"><span class="sb-slider-head"><span>Arg. of perigee</span><output id="sb-argp-out">0°</output></span><input id="sb-argp" type="range" min="0" max="360" step="1" value="0" /></label>
               <label class="sb-slider"><span class="sb-slider-head"><span>True anomaly</span><output id="sb-nu-out">0°</output></span><input id="sb-nu" type="range" min="0" max="360" step="1" value="0" /></label>
             </div>
+          </div>
+          <div class="sb-section">
+            <div class="section-head"><span class="eyebrow">Maneuver node</span><span class="hint">one burn at a time</span></div>
+            <div id="sb-node-plan" class="sb-node-block">
+              <label class="sb-slider"><span class="sb-slider-head"><span>Lead time</span><output id="sb-lead-out">10 min</output></span><input id="sb-lead" type="range" min="1" max="1440" step="1" value="10" /></label>
+              <button id="sb-node-add" class="sb-btn" type="button">Plan node</button>
+            </div>
+            <div id="sb-node-active" class="sb-node-block" hidden>
+              <div class="sb-node-meta"><span id="sb-node-status">—</span><span id="sb-node-cost">Δv 0 m/s</span></div>
+              <label class="sb-slider"><span class="sb-slider-head"><span>Prograde Δv</span><output id="sb-dv-pro-out">0 m/s</output></span><input id="sb-dv-pro" type="range" min="-4000" max="4000" step="10" value="0" /></label>
+              <label class="sb-slider"><span class="sb-slider-head"><span>Normal Δv</span><output id="sb-dv-nor-out">0 m/s</output></span><input id="sb-dv-nor" type="range" min="-4000" max="4000" step="10" value="0" /></label>
+              <div class="sb-btn-row">
+                <button id="sb-node-warp" class="sb-btn" type="button" title="Warp to the maneuver node">Warp</button>
+                <button id="sb-node-burn" class="sb-btn" type="button" disabled>Burn</button>
+                <button id="sb-node-cancel" class="sb-btn sb-btn-ghost" type="button">Cancel</button>
+              </div>
+            </div>
+          </div>
+          <div class="sb-section">
+            <div class="section-head"><span class="eyebrow">Target</span><span class="hint">catalog</span></div>
+            <div class="sb-target-wrap">
+              <input id="sb-target-search" class="sb-target-input" type="search" placeholder="Search target…" autocomplete="off" spellcheck="false" aria-label="Search target satellite" />
+              <div id="sb-target-results" class="search-results sb-target-results" role="listbox" hidden></div>
+            </div>
+            <div id="sb-target-current" class="sb-target-current">No target</div>
           </div>
         </section>
       </aside>
@@ -128,14 +159,15 @@
         <div id="sb-panel" class="sb-telemetry" hidden>
           <div class="details-head">
             <div class="details-title">
-              <h2>Free flight</h2>
-              <div class="sel-tags"><span class="tag sb-tag">Sandbox · simplified physics</span></div>
+              <h2 id="sb-title">Free flight</h2>
+              <div class="sel-tags"><span class="tag sb-tag">Sandbox · simplified physics</span><span id="sb-target-tag" class="tag sb-target-tag" hidden></span></div>
             </div>
           </div>
+          <div id="sb-challenge-status" class="sb-challenge-status" hidden></div>
           <div id="sb-stats" class="stats"></div>
           <div class="passes-wrap">
             <div class="section-head"><span class="eyebrow">Notes</span><span class="hint">v1</span></div>
-            <p class="sb-note">Two-body Kepler propagation around a spherical Earth. No atmosphere, staging or drag — edit the orbit on the left and use the time controls to fly it.</p>
+            <p class="sb-note">Two-body Kepler propagation around a spherical Earth. Plan a burn at a maneuver node, warp to it and execute — Δv comes from a finite budget. No atmosphere, staging or drag.</p>
           </div>
         </div>
       </aside>
@@ -143,6 +175,17 @@
       <div id="attribution">SGP4 · satellite.js — catalog CelesTrak GP — imagery NASA / three.js</div>
       <div id="tooltip" hidden></div>
       <div id="sat-label" hidden><i></i><span></span></div>
+      <div id="sb-modal" class="sb-modal" hidden role="dialog" aria-modal="true" aria-labelledby="sb-modal-title">
+        <div class="sb-modal-card panel">
+          <div id="sb-modal-eyebrow" class="eyebrow">Mission complete</div>
+          <h2 id="sb-modal-title">—</h2>
+          <p id="sb-modal-body"></p>
+          <div class="sb-modal-actions">
+            <button id="sb-modal-retry" class="sb-btn" type="button">Retry mission</button>
+            <button id="sb-modal-close" class="sb-btn sb-btn-ghost" type="button">Close</button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

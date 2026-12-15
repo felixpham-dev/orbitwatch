@@ -8,15 +8,25 @@ import { buildShareQuery, parseShareParams } from './lib/shareState.ts';
 import {
   MU_EARTH,
   R_EARTH,
+  applyBurn,
   elementsFromAltitudes,
   elementsFromRV,
+  offsetAlongOrbit,
   propagate,
   rvFromElements,
   sampleConic,
   type Elements,
   type State,
 } from './sandbox/physics.ts';
-import type { Cat, PassItem, SatInfo, SatRecord, Snapshot, VisibleItem, WorkerRequest, WorkerResponse } from './types.ts';
+import {
+  CHALLENGES,
+  CHALLENGE_MAP,
+  FREE_FLIGHT_BUDGET_MPS,
+  evaluateChallenge,
+  type ChallengeId,
+  type TargetRel,
+} from './sandbox/challenges.ts';
+import type { Cat, EciState, PassItem, SatInfo, SatRecord, Snapshot, VisibleItem, WorkerRequest, WorkerResponse } from './types.ts';
 
 const $ = <T extends HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
@@ -102,6 +112,36 @@ const sbOutputs = {
   argp: $<HTMLOutputElement>('sb-argp-out'),
   nu: $<HTMLOutputElement>('sb-nu-out'),
 } as const;
+const sbTitle = $('sb-title');
+const sbTargetTag = $('sb-target-tag');
+const sbChallengeStatus = $('sb-challenge-status');
+const sbChallengeBest = $('sb-challenge-best');
+const sbChallengeSel = $<HTMLSelectElement>('sb-challenge');
+const sbChallengeDesc = $('sb-challenge-desc');
+const sbChallengeStart = $<HTMLButtonElement>('sb-challenge-start');
+const sbLead = $<HTMLInputElement>('sb-lead');
+const sbLeadOut = $<HTMLOutputElement>('sb-lead-out');
+const sbNodePlan = $('sb-node-plan');
+const sbNodeActive = $('sb-node-active');
+const sbNodeAdd = $<HTMLButtonElement>('sb-node-add');
+const sbNodeStatus = $('sb-node-status');
+const sbNodeCost = $('sb-node-cost');
+const sbDvPro = $<HTMLInputElement>('sb-dv-pro');
+const sbDvNor = $<HTMLInputElement>('sb-dv-nor');
+const sbDvProOut = $<HTMLOutputElement>('sb-dv-pro-out');
+const sbDvNorOut = $<HTMLOutputElement>('sb-dv-nor-out');
+const sbNodeWarp = $<HTMLButtonElement>('sb-node-warp');
+const sbNodeBurn = $<HTMLButtonElement>('sb-node-burn');
+const sbNodeCancel = $<HTMLButtonElement>('sb-node-cancel');
+const sbTargetSearch = $<HTMLInputElement>('sb-target-search');
+const sbTargetResults = $('sb-target-results');
+const sbTargetCurrent = $('sb-target-current');
+const sbModal = $('sb-modal');
+const sbModalEyebrow = $('sb-modal-eyebrow');
+const sbModalTitle = $('sb-modal-title');
+const sbModalBody = $('sb-modal-body');
+const sbModalRetry = $<HTMLButtonElement>('sb-modal-retry');
+const sbModalClose = $<HTMLButtonElement>('sb-modal-close');
 const searchWrap = $('search-wrap');
 const searchInput = $<HTMLInputElement>('search');
 const searchResults = $('search-results');
@@ -176,6 +216,36 @@ let sbEditor = { hp: SB_DEFAULT_ALT, ha: SB_DEFAULT_ALT, inc: 51.6, raan: 0, arg
 let sbState0: State | null = null;
 let sbEpochMs = 0;
 let sbCraft: State | null = null;
+
+interface SbNode {
+  tMs: number;
+  progradeMps: number;
+  normalMps: number;
+}
+interface SbBestRecord {
+  timeS: number;
+  dvSpent: number;
+  at: string;
+}
+
+const SB_STORE_KEY = 'orbitwatch.sandbox.v1';
+let sbNode: SbNode | null = null;
+let sbBudgetLeft = FREE_FLIGHT_BUDGET_MPS;
+let sbBudgetStart = FREE_FLIGHT_BUDGET_MPS;
+let sbChallengeId: ChallengeId | null = null;
+let sbChallengeStartMs = 0;
+let sbChallengeDone = false;
+let sbChallengeFailed = false;
+let sbBest: Record<string, SbBestRecord> = {};
+let sbTargetIndex = -1;
+let sbTargetLocked = false;
+let sbTargetRel: (TargetRel & { t: number }) | null = null;
+let sbTargetDirty = true;
+let sbTargetReqSeq = 0;
+let lastTargetReq = 0;
+let sbQuery = '';
+let satStateSeq = 0;
+const satStateWaiters = new Map<number, (st: EciState | null) => void>();
 
 function setLoading(text: string, frac: number): void {
   loadingText.textContent = text;
@@ -384,6 +454,14 @@ function onWorkerMessage(msg: WorkerResponse): void {
       renderPasses(msg.passes);
       break;
     }
+    case 'satState': {
+      const wait = satStateWaiters.get(msg.seq);
+      if (wait) {
+        satStateWaiters.delete(msg.seq);
+        wait(msg.state);
+      }
+      break;
+    }
   }
 }
 
@@ -480,6 +558,10 @@ function jumpTo(ms: number): void {
   visibleDirty = true;
   detailsAtSim = -Infinity;
   passesAtSim = -Infinity;
+  if (mode === 'sandbox') {
+    sbTargetDirty = true;
+    lastTargetReq = 0;
+  }
   if (state.ready) {
     requestPositions(true);
     requestVisibleNow();
@@ -582,15 +664,70 @@ function setPickingObs(on: boolean): void {
   if (!on) tooltip.hidden = true;
 }
 
-// --- ORBITAL Sandbox (v1 physics preview) ---
+// --- ORBITAL Sandbox ---
 const clampNum = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+
+function requestSatState(index: number, t: number): Promise<EciState | null> {
+  return new Promise((resolve) => {
+    if (!state.ready) {
+      resolve(null);
+      return;
+    }
+    const seq = ++satStateSeq;
+    satStateWaiters.set(seq, resolve);
+    worker.postMessage({ type: 'satState', index, t, seq } satisfies WorkerRequest);
+  });
+}
+
+function loadSbStore(): void {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SB_STORE_KEY) ?? 'null') as { best?: Record<string, unknown> } | null;
+    const out: Record<string, SbBestRecord> = {};
+    if (raw && raw.best && typeof raw.best === 'object') {
+      for (const [id, v] of Object.entries(raw.best)) {
+        if (!CHALLENGE_MAP[id as ChallengeId]) continue;
+        const rec = v as Partial<SbBestRecord> | null;
+        if (
+          rec &&
+          typeof rec.timeS === 'number' &&
+          Number.isFinite(rec.timeS) &&
+          rec.timeS >= 0 &&
+          typeof rec.dvSpent === 'number' &&
+          Number.isFinite(rec.dvSpent) &&
+          rec.dvSpent >= 0
+        ) {
+          out[id] = { timeS: rec.timeS, dvSpent: rec.dvSpent, at: typeof rec.at === 'string' ? rec.at : '' };
+        }
+      }
+    }
+    sbBest = out;
+  } catch {
+    sbBest = {};
+  }
+}
+
+function saveSbStore(): void {
+  try {
+    localStorage.setItem(SB_STORE_KEY, JSON.stringify({ best: sbBest }));
+  } catch {
+    /* storage may be unavailable */
+  }
+}
 
 function buildSandboxUi(): void {
   sbSite.innerHTML = SB_SITES.map(
     (s, i) => `<option value="${i}">${esc(s.name)} · ${Math.abs(s.lat).toFixed(1)}°${s.lat >= 0 ? 'N' : 'S'}</option>`,
   ).join('');
   sbSite.value = String(sbSiteIndex);
+  sbChallengeSel.innerHTML =
+    '<option value="">Free flight</option>' +
+    CHALLENGES.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+  sbChallengeSel.value = '';
+  loadSbStore();
   renderSbSliders();
+  renderSbLeadOut();
+  renderSbNodeUi();
+  updateChallengeDesc();
 }
 
 function renderSbSliders(): void {
@@ -635,6 +772,7 @@ function sbRenderTelemetry(st: State): void {
   const apo = a * (1 + e) - R_EARTH;
   const periodMin = Number.isFinite(a) && a > 0 ? (2 * Math.PI * Math.sqrt((a * a * a) / MU_EARTH)) / 60 : NaN;
   const normDeg = (rad: number): number => (((rad / DEG) % 360) + 360) % 360;
+  const burnCost = sbNode ? sbDvCostMps() : 0;
   const rows: Array<[string, string]> = [
     ['Altitude', `${(rMag - R_EARTH).toFixed(0)} km`],
     ['Speed', `${vMag.toFixed(2)} km/s`],
@@ -644,6 +782,10 @@ function sbRenderTelemetry(st: State): void {
     ['Inclination', `${(el.i / DEG).toFixed(2)}°`],
     ['RAAN', `${normDeg(el.raan).toFixed(1)}°`],
     ['Period', Number.isFinite(periodMin) ? `${periodMin.toFixed(1)} min` : '—'],
+    ['Δv left', `${Math.round(sbBudgetLeft).toLocaleString()} m/s`],
+    ['Burn cost', sbNode ? `${Math.round(burnCost).toLocaleString()} m/s` : '—'],
+    ['Target range', sbTargetRel ? `${sbTargetRel.distKm < 100 ? sbTargetRel.distKm.toFixed(1) : sbTargetRel.distKm.toFixed(0)} km` : '—'],
+    ['Rel. speed', sbTargetRel ? `${(sbTargetRel.relSpeedKmS * 1000).toFixed(1)} m/s` : '—'],
   ];
   sbStats.innerHTML = rows
     .map(([k, v]) => `<div class="stat"><span class="stat-label">${esc(k)}</span><span class="stat-value">${esc(v)}</span></div>`)
@@ -651,9 +793,11 @@ function sbRenderTelemetry(st: State): void {
 }
 
 function sbApplyState(st: State): void {
+  if (sbNode) sbCancelNode();
   sbState0 = st;
   sbEpochMs = state.simTime;
   sbCraft = st;
+  sbTargetDirty = true;
   scene.setSandboxOrbit(sbToSceneArray(sampleConic(st, SB_ORBIT_SAMPLES)));
   sbPlaceCraft(st);
   sbRenderTelemetry(st);
@@ -669,6 +813,10 @@ function sbUpdateCraft(): void {
   const st = propagate(sbState0, (state.simTime - sbEpochMs) / 1000, MU_EARTH);
   sbCraft = st;
   sbPlaceCraft(st);
+  if (sbChallengeId && !sbChallengeDone && !sbChallengeFailed) {
+    const rm = Math.hypot(st.r.x, st.r.y, st.r.z);
+    if (rm < R_EARTH) sbFailChallenge('Impacted Earth — the orbit intersects the surface.', state.simTime);
+  }
 }
 
 function sbEditorFromElements(el: Elements): void {
@@ -688,6 +836,7 @@ function sbEditorFromElements(el: Elements): void {
 }
 
 function sbLaunchFromSite(): void {
+  if (sbChallengeId) return;
   const site = SB_SITES[sbSiteIndex];
   const gmst = satellite.gstime(new Date(state.simTime));
   const lat = site.lat * DEG;
@@ -703,6 +852,7 @@ function sbLaunchFromSite(): void {
 }
 
 function sbOnSliderInput(which: SliderKey): void {
+  if (sbChallengeId) return;
   let hp = clampNum(Number(sbSliders.hp.value), 150, 40000);
   let ha = clampNum(Number(sbSliders.ha.value), 150, 40000);
   if (!Number.isFinite(hp)) hp = SB_DEFAULT_ALT;
@@ -721,6 +871,394 @@ function sbOnSliderInput(which: SliderKey): void {
   };
   renderSbSliders();
   sbApplyEditor();
+}
+
+// --- Maneuver nodes ---
+function sbFmtLead(min: number): string {
+  const r = Math.round(min);
+  if (r < 60) return `${r} min`;
+  const h = Math.floor(r / 60);
+  const m = r % 60;
+  return m ? `${h}h ${m}m` : `${h}h`;
+}
+
+function renderSbLeadOut(): void {
+  sbLeadOut.textContent = sbFmtLead(Number(sbLead.value));
+}
+
+function sbDvCostMps(): number {
+  return sbNode ? Math.hypot(sbNode.progradeMps, sbNode.normalMps) : 0;
+}
+
+function sbNodeStateAt(): State | null {
+  if (!sbNode || !sbState0) return null;
+  return propagate(sbState0, (sbNode.tMs - sbEpochMs) / 1000, MU_EARTH);
+}
+
+function sbRefreshNodePreview(): void {
+  if (!sbNode || !sbState0) {
+    scene.setSandboxPreview(null);
+    scene.setSandboxNode(null);
+    return;
+  }
+  const st = sbNodeStateAt();
+  if (!st) {
+    scene.setSandboxPreview(null);
+    scene.setSandboxNode(null);
+    return;
+  }
+  const p = eciToScene(st.r.x, st.r.y, st.r.z);
+  scene.setSandboxNode(p[0], p[1], p[2]);
+  if (sbDvCostMps() > 0.5) {
+    const after = applyBurn(st, { progradeMps: sbNode.progradeMps, normalMps: sbNode.normalMps }, MU_EARTH);
+    scene.setSandboxPreview(sbToSceneArray(sampleConic(after, SB_ORBIT_SAMPLES)));
+  } else {
+    scene.setSandboxPreview(null);
+  }
+}
+
+function sbRefreshNodeStatus(): void {
+  if (!sbNode) return;
+  const dtMs = sbNode.tMs - state.simTime;
+  const cost = sbDvCostMps();
+  const over = cost > sbBudgetLeft + 1e-6;
+  sbNodeCost.textContent = `Δv ${Math.round(cost).toLocaleString()} m/s`;
+  sbNodeCost.classList.toggle('over', over);
+  sbNodeBurn.disabled = over || dtMs > 50 || dtMs < -100;
+  if (over) sbNodeStatus.textContent = `Over budget (${Math.round(sbBudgetLeft)} left)`;
+  else if (dtMs > 50) sbNodeStatus.textContent = `Node in ${formatDuration(dtMs)}`;
+  else if (dtMs < -100) sbNodeStatus.textContent = 'Node passed — cancel & replan';
+  else sbNodeStatus.textContent = 'At node — burn ready';
+}
+
+function renderSbNodeUi(): void {
+  const active = sbNode !== null;
+  sbNodePlan.hidden = active;
+  sbNodeActive.hidden = !active;
+  if (!sbNode) return;
+  sbDvPro.value = String(sbNode.progradeMps);
+  sbDvNor.value = String(sbNode.normalMps);
+  sbDvProOut.textContent = `${Math.round(sbNode.progradeMps)} m/s`;
+  sbDvNorOut.textContent = `${Math.round(sbNode.normalMps)} m/s`;
+  sbRefreshNodeStatus();
+}
+
+function sbAddNode(): void {
+  if (!sbState0) return;
+  const lead = clampNum(Number(sbLead.value), 1, 1440);
+  sbNode = { tMs: state.simTime + lead * 60_000, progradeMps: 0, normalMps: 0 };
+  sbTargetDirty = true;
+  setPlaying(false);
+  sbRefreshNodePreview();
+  renderSbNodeUi();
+}
+
+function sbOnNodeDvInput(): void {
+  if (!sbNode) return;
+  sbNode.progradeMps = clampNum(Number(sbDvPro.value), -4000, 4000);
+  sbNode.normalMps = clampNum(Number(sbDvNor.value), -4000, 4000);
+  sbDvProOut.textContent = `${Math.round(sbNode.progradeMps)} m/s`;
+  sbDvNorOut.textContent = `${Math.round(sbNode.normalMps)} m/s`;
+  sbRefreshNodeStatus();
+  sbRefreshNodePreview();
+  sbRenderTelemetry(sbCraft ?? sbState0!);
+}
+
+function sbCancelNode(): void {
+  sbNode = null;
+  scene.setSandboxPreview(null);
+  scene.setSandboxNode(null);
+  renderSbNodeUi();
+}
+
+function sbWarpToNode(): void {
+  if (!sbNode) return;
+  const dtMs = sbNode.tMs - state.simTime;
+  if (dtMs <= 50) return;
+  setSpeed(dtMs > 1_800_000 ? 3600 : 600);
+  setPlaying(true);
+}
+
+function sbExecuteBurn(): void {
+  if (!sbNode || !sbState0) return;
+  const cost = sbDvCostMps();
+  if (cost > sbBudgetLeft + 1e-6) return;
+  const node = sbNode;
+  const atNode = propagate(sbState0, (node.tMs - sbEpochMs) / 1000, MU_EARTH);
+  const after = applyBurn(atNode, { progradeMps: node.progradeMps, normalMps: node.normalMps }, MU_EARTH);
+  sbBudgetLeft = Math.max(0, sbBudgetLeft - cost);
+  sbState0 = after;
+  sbEpochMs = node.tMs;
+  sbCraft = after;
+  state.simTime = node.tMs;
+  sbNode = null;
+  scene.setSandboxPreview(null);
+  scene.setSandboxNode(null);
+  renderSbNodeUi();
+  scene.setSandboxOrbit(sbToSceneArray(sampleConic(after, SB_ORBIT_SAMPLES)));
+  sbPlaceCraft(after);
+  sbTargetDirty = true;
+  sbRenderTelemetry(after);
+  sbCheckChallenge(after, null, node.tMs);
+  if (sbChallengeId === 'catch-iss' && sbTargetIndex >= 0) lastTargetReq = 0;
+}
+
+// --- Challenges & targets ---
+function sbSelectedChallenge(): ChallengeId | '' {
+  const v = sbChallengeSel.value;
+  return v && CHALLENGE_MAP[v as ChallengeId] ? (v as ChallengeId) : '';
+}
+
+function updateChallengeDesc(): void {
+  const id = sbSelectedChallenge();
+  if (!id) {
+    sbChallengeDesc.textContent = `Free flight: edit the orbit, plan burns and chase any catalog target. Δv budget ${FREE_FLIGHT_BUDGET_MPS.toLocaleString()} m/s.`;
+    sbChallengeStart.textContent = 'Start free flight';
+    sbChallengeBest.textContent = '';
+  } else {
+    const c = CHALLENGE_MAP[id];
+    sbChallengeDesc.textContent = `${c.blurb} Budget ${c.budgetMps.toLocaleString()} m/s.`;
+    sbChallengeStart.textContent = sbChallengeId === id ? 'Restart mission' : 'Start mission';
+    const best = sbBest[id];
+    sbChallengeBest.textContent = best ? `best ${formatDuration(best.timeS * 1000)}` : '';
+  }
+}
+
+function sbRenderChallengeStatus(): void {
+  if (!sbChallengeId) {
+    sbChallengeStatus.hidden = true;
+    return;
+  }
+  const def = CHALLENGE_MAP[sbChallengeId];
+  sbChallengeStatus.hidden = false;
+  const elapsedMs = Math.max(0, state.simTime - sbChallengeStartMs);
+  const head = `<b>${esc(def.name)}</b> · ${esc(formatDuration(elapsedMs))} · Δv left ${Math.round(sbBudgetLeft).toLocaleString()} m/s`;
+  const tail = sbChallengeDone ? 'Objective complete.' : sbChallengeFailed ? 'Mission failed.' : def.blurb;
+  sbChallengeStatus.classList.toggle('done', sbChallengeDone);
+  sbChallengeStatus.innerHTML = `${head}<br>${esc(tail)}`;
+}
+
+function sbUpdateControlLocks(): void {
+  const locked = sbChallengeId !== null;
+  for (const key of Object.keys(sbSliders) as SliderKey[]) sbSliders[key].disabled = locked;
+  sbSite.disabled = locked;
+  sbLaunchBtn.disabled = locked;
+  const targetLocked = locked || sbTargetLocked;
+  sbTargetSearch.disabled = targetLocked;
+  if (targetLocked) {
+    sbTargetResults.hidden = true;
+    sbQuery = '';
+    sbTargetSearch.value = '';
+  }
+}
+
+function sbSetTarget(index: number | null, lock = false): void {
+  sbTargetIndex = index !== null && index >= 0 && index < state.total ? index : -1;
+  sbTargetLocked = lock && sbTargetIndex >= 0;
+  sbTargetRel = null;
+  sbTargetReqSeq++;
+  sbTargetDirty = true;
+  lastTargetReq = 0;
+  scene.setSandboxTarget(null);
+  if (sbTargetIndex >= 0) {
+    sbTargetSearch.value = '';
+    sbQuery = '';
+    sbTargetResults.hidden = true;
+    sbTargetCurrent.textContent = `Target: ${state.sats[sbTargetIndex].OBJECT_NAME}`;
+    sbTargetTag.hidden = false;
+    sbTargetTag.textContent = state.sats[sbTargetIndex].OBJECT_NAME;
+    void sbTrackTargetNow();
+  } else {
+    sbTargetCurrent.textContent = 'No target';
+    sbTargetTag.hidden = true;
+    sbTargetTag.textContent = '';
+  }
+  sbUpdateControlLocks();
+}
+
+function sbRelativeState(craft: State, r: { x: number; y: number; z: number }, v: { x: number; y: number; z: number }): TargetRel {
+  const dx = r.x - craft.r.x;
+  const dy = r.y - craft.r.y;
+  const dz = r.z - craft.r.z;
+  const dvx = v.x - craft.v.x;
+  const dvy = v.y - craft.v.y;
+  const dvz = v.z - craft.v.z;
+  return { distKm: Math.hypot(dx, dy, dz), relSpeedKmS: Math.hypot(dvx, dvy, dvz) };
+}
+
+async function sbTrackTargetNow(): Promise<void> {
+  const idx = sbTargetIndex;
+  if (idx < 0 || !state.ready || mode !== 'sandbox') return;
+  const t = state.simTime;
+  const reqId = ++sbTargetReqSeq;
+  const st = await requestSatState(idx, t);
+  if (reqId !== sbTargetReqSeq || idx !== sbTargetIndex || mode !== 'sandbox') return;
+  if (!st) {
+    sbTargetRel = null;
+    scene.setSandboxTarget(null);
+    return;
+  }
+  const [x, y, z] = eciToScene(st.r.x, st.r.y, st.r.z);
+  scene.setSandboxTarget(x, y, z);
+  if (!sbState0) return;
+  const craftAtT = propagate(sbState0, (t - sbEpochMs) / 1000, MU_EARTH);
+  const rel = sbRelativeState(craftAtT, st.r, st.v);
+  sbTargetRel = { ...rel, t };
+  sbCheckChallenge(craftAtT, rel, t);
+}
+
+function sbCheckChallenge(craft: State, rel: TargetRel | null, tMs: number): void {
+  if (!sbChallengeId || sbChallengeDone || sbChallengeFailed || mode !== 'sandbox') return;
+  const id = sbChallengeId;
+  if (id === 'catch-iss' && rel === null) return;
+  const el = elementsFromRV(craft, MU_EARTH);
+  if (evaluateChallenge(id, el, rel)) sbCompleteChallenge(tMs);
+}
+
+function sbCompleteChallenge(tMs: number): void {
+  if (!sbChallengeId || sbChallengeDone) return;
+  sbChallengeDone = true;
+  setPlaying(false);
+  const id = sbChallengeId;
+  const def = CHALLENGE_MAP[id];
+  const elapsedS = Math.max(0, (tMs - sbChallengeStartMs) / 1000);
+  const dvSpent = Math.max(0, sbBudgetStart - sbBudgetLeft);
+  const prev = sbBest[id];
+  const isBest = !prev || elapsedS < prev.timeS;
+  if (isBest) {
+    sbBest[id] = { timeS: elapsedS, dvSpent, at: new Date().toISOString() };
+    saveSbStore();
+  }
+  sbModalEyebrow.textContent = 'Mission complete';
+  sbModalTitle.textContent = def.name;
+  sbModalBody.textContent = `Time ${formatDuration(elapsedS * 1000)} · Δv spent ${Math.round(dvSpent)} m/s${isBest ? '\nNew personal best!' : prev ? `\nBest ${formatDuration(prev.timeS * 1000)} · ${Math.round(prev.dvSpent)} m/s` : ''}`;
+  sbModalRetry.hidden = false;
+  sbModal.hidden = false;
+  updateChallengeDesc();
+  sbRenderChallengeStatus();
+}
+
+function sbFailChallenge(reason: string, tMs: number): void {
+  if (!sbChallengeId || sbChallengeDone || sbChallengeFailed) return;
+  sbChallengeFailed = true;
+  setPlaying(false);
+  const def = CHALLENGE_MAP[sbChallengeId];
+  sbModalEyebrow.textContent = 'Mission failed';
+  sbModalTitle.textContent = def.name;
+  sbModalBody.textContent = `${reason}\nElapsed ${formatDuration(Math.max(0, tMs - sbChallengeStartMs))}`;
+  sbModalRetry.hidden = false;
+  sbModal.hidden = false;
+  sbRenderChallengeStatus();
+}
+
+function sbStartFreeFlight(): void {
+  sbModal.hidden = true;
+  sbChallengeId = null;
+  sbChallengeDone = false;
+  sbChallengeFailed = false;
+  sbBudgetStart = FREE_FLIGHT_BUDGET_MPS;
+  sbBudgetLeft = FREE_FLIGHT_BUDGET_MPS;
+  sbSetTarget(null);
+  sbCancelNode();
+  sbEditor = { hp: SB_DEFAULT_ALT, ha: SB_DEFAULT_ALT, inc: 51.6, raan: 0, argp: 0, nu: 0 };
+  renderSbSliders();
+  setPlaying(false);
+  sbApplyEditor();
+  sbUpdateControlLocks();
+  updateChallengeDesc();
+  sbTitle.textContent = 'Free flight';
+  sbChallengeStatus.hidden = true;
+  scene.setSandboxSite(SB_SITES[sbSiteIndex].lat, SB_SITES[sbSiteIndex].lon);
+}
+
+function sbStartChallenge(id: ChallengeId): void {
+  if (!state.ready) return;
+  const def = CHALLENGE_MAP[id];
+  sbModal.hidden = true;
+  sbChallengeId = id;
+  sbChallengeDone = false;
+  sbChallengeFailed = false;
+  sbBudgetStart = def.budgetMps;
+  sbBudgetLeft = def.budgetMps;
+  sbCancelNode();
+  sbSetTarget(null);
+  setPlaying(false);
+  sbTitle.textContent = def.name;
+  sbChallengeStatus.hidden = false;
+  sbRenderChallengeStatus();
+  if (def.start.kind === 'orbit') {
+    const o = def.start.orbit;
+    const el = elementsFromAltitudes(o.hp, o.ha, o.incDeg * DEG, o.raanDeg * DEG, o.argpDeg * DEG, o.nuDeg * DEG);
+    const st = rvFromElements(el, MU_EARTH);
+    sbEditorFromElements(el);
+    sbApplyState(st);
+    sbChallengeStartMs = state.simTime;
+    sbTargetDirty = true;
+    sbUpdateControlLocks();
+    updateChallengeDesc();
+    sbRenderChallengeStatus();
+  } else {
+    const backKm = def.start.backKm;
+    const issIdx = state.sats.findIndex((s) => ISS_MATCH.test(s.OBJECT_NAME));
+    if (issIdx < 0) {
+      sbFailChallenge('ISS not found in catalog.', state.simTime);
+      return;
+    }
+    sbChallengeStartMs = state.simTime;
+    sbChallengeStatus.innerHTML = `<b>${esc(def.name)}</b> · acquiring ISS ephemeris…`;
+    void (async () => {
+      const st = await requestSatState(issIdx, sbChallengeStartMs);
+      if (sbChallengeId !== id) return;
+      if (!st) {
+        sbFailChallenge('Could not propagate ISS at this epoch.', state.simTime);
+        return;
+      }
+      const start = offsetAlongOrbit({ r: st.r, v: st.v }, backKm);
+      const el = elementsFromRV(start, MU_EARTH);
+      sbEditorFromElements(el);
+      sbApplyState(start);
+      sbChallengeStartMs = state.simTime;
+      sbSetTarget(issIdx, true);
+      sbTargetDirty = true;
+      sbUpdateControlLocks();
+      updateChallengeDesc();
+      sbRenderChallengeStatus();
+    })();
+  }
+  sbUpdateControlLocks();
+  updateChallengeDesc();
+}
+
+function sbRenderTargetResults(): void {
+  const q = sbQuery.trim().toLowerCase();
+  if (!q) {
+    sbTargetResults.hidden = true;
+    sbTargetResults.innerHTML = '';
+    return;
+  }
+  const starts: number[] = [];
+  const has: number[] = [];
+  for (let i = 0; i < state.total; i++) {
+    const n = state.namesLower[i];
+    if (n.startsWith(q)) {
+      if (starts.length < 8) starts.push(i);
+    } else if (n.includes(q) && has.length < 8) {
+      has.push(i);
+    }
+  }
+  const results = [...starts, ...has].slice(0, 8);
+  if (!results.length) {
+    sbTargetResults.innerHTML = '<div class="empty small">No matches</div>';
+    sbTargetResults.hidden = false;
+    return;
+  }
+  sbTargetResults.innerHTML = results
+    .map(
+      (i) =>
+        `<button class="row" type="button" role="option" data-i="${i}"><span class="row-name">${esc(state.sats[i].OBJECT_NAME)}</span><span class="row-metrics">${esc(CAT_META[state.cats[i]].label)}</span></button>`,
+    )
+    .join('');
+  sbTargetResults.hidden = false;
 }
 
 function setMode(next: ViewMode): void {
@@ -746,11 +1284,20 @@ function setMode(next: ViewMode): void {
     scene.setSandboxSite(SB_SITES[sbSiteIndex].lat, SB_SITES[sbSiteIndex].lon);
     if (sbState0) {
       sbUpdateCraft();
-      if (sbCraft) sbRenderTelemetry(sbCraft);
     } else {
       sbApplyEditor();
     }
+    sbTargetDirty = true;
+    lastTargetReq = 0;
+    if (sbTargetIndex >= 0) void sbTrackTargetNow();
+    sbUpdateControlLocks();
+    renderSbNodeUi();
+    sbRefreshNodePreview();
+    updateChallengeDesc();
+    sbRenderChallengeStatus();
+    if (sbCraft) sbRenderTelemetry(sbCraft);
   } else {
+    sbCancelNode();
     scene.setSandboxActive(false);
     sbPanel.hidden = true;
     if (liveSelectionBeforeSandbox >= 0 && liveSelectionBeforeSandbox < state.total) {
@@ -778,7 +1325,15 @@ function setPlaying(playing: boolean): void {
   if (playing) {
     positionsDirty = true;
     visibleDirty = true;
+  } else {
+    sbTargetDirty = true;
   }
+  scheduleUrlSync();
+}
+
+function setSpeed(v: number): void {
+  state.speed = v;
+  speedsEl.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.classList.toggle('active', Number(b.dataset.speed) === v));
   scheduleUrlSync();
 }
 
@@ -797,6 +1352,50 @@ function bindEvents(): void {
   for (const key of Object.keys(sbSliders) as SliderKey[]) {
     sbSliders[key].addEventListener('input', () => sbOnSliderInput(key));
   }
+  sbChallengeSel.addEventListener('change', updateChallengeDesc);
+  sbChallengeStart.addEventListener('click', () => {
+    const id = sbSelectedChallenge();
+    if (id) sbStartChallenge(id);
+    else sbStartFreeFlight();
+  });
+  sbLead.addEventListener('input', renderSbLeadOut);
+  sbNodeAdd.addEventListener('click', sbAddNode);
+  sbDvPro.addEventListener('input', sbOnNodeDvInput);
+  sbDvNor.addEventListener('input', sbOnNodeDvInput);
+  sbNodeWarp.addEventListener('click', sbWarpToNode);
+  sbNodeBurn.addEventListener('click', sbExecuteBurn);
+  sbNodeCancel.addEventListener('click', sbCancelNode);
+  sbTargetSearch.addEventListener('input', () => {
+    sbQuery = sbTargetSearch.value;
+    sbRenderTargetResults();
+  });
+  sbTargetSearch.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const first = sbTargetResults.querySelector<HTMLButtonElement>('button[data-i]');
+      if (first) first.click();
+    } else if (e.key === 'Escape') {
+      sbTargetResults.hidden = true;
+      sbTargetSearch.blur();
+    }
+  });
+  sbTargetResults.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-i]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.i);
+    sbTargetResults.hidden = true;
+    sbQuery = '';
+    sbTargetSearch.value = '';
+    if (Number.isInteger(idx)) sbSetTarget(idx, false);
+  });
+  sbModalClose.addEventListener('click', () => {
+    sbModal.hidden = true;
+  });
+  sbModalRetry.addEventListener('click', () => {
+    const id = sbChallengeId;
+    sbModal.hidden = true;
+    if (id) sbStartChallenge(id);
+    else sbStartFreeFlight();
+  });
   btnPlay.addEventListener('click', () => setPlaying(!state.playing));
   btnNow.addEventListener('click', () => jumpTo(Date.now()));
   btnShare.addEventListener('click', () => void shareCurrentView());
@@ -807,9 +1406,7 @@ function bindEvents(): void {
     if (!btn) return;
     const v = Number(btn.dataset.speed);
     if (!Number.isFinite(v) || v <= 0) return;
-    state.speed = v;
-    speedsEl.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.classList.toggle('active', Number(b.dataset.speed) === v));
-    scheduleUrlSync();
+    setSpeed(v);
   });
 
   chipsEl.addEventListener('click', (e) => {
@@ -848,11 +1445,16 @@ function bindEvents(): void {
   });
   document.addEventListener('pointerdown', (e) => {
     if (!searchWrap.contains(e.target as Node)) searchResults.hidden = true;
+    if (!(e.target as HTMLElement).closest?.('.sb-target-wrap')) sbTargetResults.hidden = true;
   });
 
   btnClose.addEventListener('click', () => selectSatellite(null));
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (!sbModal.hidden) {
+      sbModal.hidden = true;
+      return;
+    }
     if (pickingObs) {
       setPickingObs(false);
       return;
@@ -955,7 +1557,16 @@ function frame(now: number): void {
   const dt = Math.min((now - lastFrame) / 1000, 0.1);
   lastFrame = now;
 
-  if (state.playing) state.simTime += dt * 1000 * state.speed;
+  if (state.playing) {
+    const next = state.simTime + dt * 1000 * state.speed;
+    if (mode === 'sandbox' && sbNode && next >= sbNode.tMs) {
+      state.simTime = sbNode.tMs;
+      sbTargetDirty = true;
+      setPlaying(false);
+    } else {
+      state.simTime = next;
+    }
+  }
 
   const date = new Date(state.simTime);
   const gmst = satellite.gstime(date);
@@ -971,7 +1582,14 @@ function frame(now: number): void {
     lastTimeUi = now;
     timeUtc.textContent = fmtUTC(state.simTime);
     timeLocal.textContent = localFmt.format(new Date(state.simTime));
-    if (mode === 'sandbox' && sbCraft) sbRenderTelemetry(sbCraft);
+    if (mode === 'sandbox' && sbCraft) {
+      sbRenderTelemetry(sbCraft);
+      if (sbNode) sbRefreshNodeStatus();
+      if (sbChallengeId) {
+        if (sbChallengeId !== 'catch-iss') sbCheckChallenge(sbCraft, null, state.simTime);
+        sbRenderChallengeStatus();
+      }
+    }
   }
 
   if (state.selected >= 0) {
@@ -992,6 +1610,15 @@ function frame(now: number): void {
       if (Math.abs(state.simTime - passesAtSim) > 5 * 60_000 && now - lastPassesReq > 900) requestPasses();
     }
     if (mode === 'live' && (state.playing ? now - lastVisibleReq > 2500 : visibleDirty)) requestVisibleNow();
+  }
+
+  if (mode === 'sandbox' && sbTargetIndex >= 0) {
+    const due = (state.playing && now - lastTargetReq > 150) || (sbTargetDirty && now - lastTargetReq > 60);
+    if (due) {
+      lastTargetReq = now;
+      sbTargetDirty = false;
+      void sbTrackTargetNow();
+    }
   }
 
   scene.render(dt);

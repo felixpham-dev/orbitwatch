@@ -1,5 +1,5 @@
 import * as satellite from 'satellite.js';
-import type { SatRecord, WorkerRequest, WorkerResponse, SatInfo, VisibleItem, PassItem } from './types.ts';
+import type { SatRecord, WorkerRequest, WorkerResponse, SatInfo, VisibleItem, PassItem, EciState } from './types.ts';
 import {
   DEG,
   EARTH_RADIUS_KM,
@@ -161,6 +161,15 @@ function visibleNow(t: number, lat: number, lon: number): VisibleItem[] {
   return items.slice(0, MAX_VISIBLE);
 }
 
+function satState(index: number, t: number): EciState | null {
+  const pv = propagateSafe(satrecs[index] ?? null, new Date(t));
+  if (!pv) return null;
+  return {
+    r: { x: pv.position.x, y: pv.position.y, z: pv.position.z },
+    v: { x: pv.velocity.x, y: pv.velocity.y, z: pv.velocity.z },
+  };
+}
+
 interface OpenPass {
   riseT: number;
   riseAz: number;
@@ -270,6 +279,10 @@ ctx.onmessage = (ev) => {
     case 'passes': {
       const list = computePasses(msg.index, msg.lat, msg.lon, msg.t, msg.hours);
       ctx.postMessage({ type: 'passes', t: msg.t, seq: msg.seq, index: msg.index, passes: list });
+      break;
+    }
+    case 'satState': {
+      ctx.postMessage({ type: 'satState', t: msg.t, seq: msg.seq, index: msg.index, state: satState(msg.index, msg.t) });
       break;
     }
   }
