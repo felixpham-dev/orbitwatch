@@ -1,18 +1,30 @@
 // Hypothetical Moonfall scenario: real current lunar state + two-body transfer into Earth.
 // Pure math + ephemeris — safe to import in Node self-checks.
 import * as Astronomy from 'astronomy-engine';
-import * as satellite from 'satellite.js';
-import { MU_EARTH, MU_MOON, R_EARTH, R_MOON, propagate, type State, type Vec3 } from '../sandbox/physics.ts';
+import { propagate, type State, type Vec3 } from '../sandbox/physics.ts';
 
-export const MU_EM = MU_EARTH + MU_MOON;
-export const R_CONTACT_KM = R_EARTH + R_MOON;
-// Fluid Roche limit for the Moon around Earth; a rigid Moon's limit is much closer (~9,500 km).
+// DE440 GM values (km^3/s^2) and IUGG mean radii; kept local so LIVE/Sandbox constants are untouched.
+const GM_EARTH = 398600.435507;
+const GM_MOON = 4902.800118;
+export const MU_EM = GM_EARTH + GM_MOON;
+const R_EARTH_KM = 6371.0088;
+const R_MOON_KM = 1737.4;
+export const R_CONTACT_KM = R_EARTH_KM + R_MOON_KM;
+
+// Fluid Roche limit for the Moon around Earth; a rigid Moon's idealization is much closer (~9,500 km).
 export const ROCHE_LIMIT_KM = 18400;
 export const ROCHE_RIGID_KM = 9500;
-export const TIDE_VISUAL_GAIN = 120;
-export const TIDE_VISUAL_MAX = 0.2;
+// Classical canonical giant-impact incidence (~45 deg from local vertical); grazing is ~85 deg.
+export const DEFAULT_IMPACT_ANGLE_DEG = 45;
+// Equilibrium tide response uses the solid-Earth Love number h2; ocean response is similar (~0.69).
+export const TIDE_LOVE_H2 = 0.61;
+// Illustrative bulge gain: visibly exaggerated (x10 on h2*H), capped at 10% of Earth's radius.
+export const TIDE_VISUAL_GAIN = 10;
+export const TIDE_VISUAL_MAX = 0.1;
+const OMEGA_EARTH_RAD_S = 7.292115e-5;
 
 const norm = (v: Vec3): number => Math.hypot(v.x, v.y, v.z);
+const dot = (a: Vec3, b: Vec3): number => a.x * b.x + a.y * b.y + a.z * b.z;
 const cross = (a: Vec3, b: Vec3): Vec3 => ({
   x: a.y * b.z - a.z * b.y,
   y: a.z * b.x - a.x * b.z,
@@ -20,7 +32,7 @@ const cross = (a: Vec3, b: Vec3): Vec3 => ({
 });
 const sub = (a: Vec3, b: Vec3): Vec3 => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
 
-// Real geocentric lunar state in the true equator/equinox of date (matches Earth GMST frame).
+// Real geocentric lunar state in the true equator/equinox of date (matches Earth GMST/GAST frame).
 export function realMoonState(tMs: number): State {
   const date = new Date(tMs);
   const geo = Astronomy.GeoMoonState(date);
@@ -35,16 +47,26 @@ export function realMoonState(tMs: number): State {
   };
 }
 
-// Equilibrium tide amplitude at the sublunar point (metres), no coastal amplification / resonance.
+// Equilibrium tide potential amplitude H at the sublunar point (metres); not yet multiplied by Love h2.
 export function equilibriumTideM(distKm: number): number {
-  const tideKm = ((MU_MOON / MU_EARTH) * Math.pow(R_EARTH, 4)) / Math.pow(distKm, 3);
+  const tideKm = ((GM_MOON / GM_EARTH) * Math.pow(R_EARTH_KM, 4)) / Math.pow(distKm, 3);
   return tideKm * 1000;
 }
 
-// Visual deformation of the Earth mesh (Earth radii); exaggerated so a sub-metre tide is visible late in the fall.
+// Equilibrium radial tide response h2*H (metres). Linear theory is order-of-magnitude only close in.
+export function tideResponseM(distKm: number): number {
+  return equilibriumTideM(distKm) * TIDE_LOVE_H2;
+}
+
+// Visual deformation of the Earth mesh (Earth radii); exaggerated x10 on h2*H so the rise reads on screen.
 export function visualTideAmp(distKm: number): number {
-  const raw = (equilibriumTideM(distKm) / 1000 / R_EARTH) * TIDE_VISUAL_GAIN;
+  const raw = (tideResponseM(distKm) / 1000 / R_EARTH_KM) * TIDE_VISUAL_GAIN;
   return Math.max(0, Math.min(TIDE_VISUAL_MAX, raw));
+}
+
+// Greenwich Apparent Sidereal Time in radians (Astronomy Engine returns sidereal hours in [0, 24)).
+export function gastRad(tMs: number): number {
+  return Astronomy.SiderealTime(new Date(tMs)) * (Math.PI / 12);
 }
 
 export function impactLatLon(r: Vec3, gmstRad: number): { latDeg: number; lonDeg: number } {
@@ -56,6 +78,33 @@ export function impactLatLon(r: Vec3, gmstRad: number): { latDeg: number; lonDeg
   return { latDeg, lonDeg };
 }
 
+// Solve the transfer perigee that yields a requested contact incidence angle (from local vertical).
+// 0 deg = head-on (radial), 90 deg = grazing (tangent). Monotonic in perigee, so bisection works.
+function perigeeForIncidence(r0: number, incidenceDeg: number): number {
+  const target = (Math.max(0.1, Math.min(89.9, incidenceDeg)) * Math.PI) / 180;
+  const incidenceAt = (rp: number): number => {
+    const vt0 = Math.sqrt((2 * MU_EM * rp) / (r0 * (r0 + rp)));
+    const a = (r0 + rp) / 2;
+    const vc2 = MU_EM * (2 / R_CONTACT_KM - 1 / a);
+    const vtc = (vt0 * r0) / R_CONTACT_KM;
+    const vr = Math.sqrt(Math.max(0, vc2 - vtc * vtc));
+    return Math.atan2(vtc, vr);
+  };
+  let lo = 1;
+  let hi = R_CONTACT_KM - 1;
+  for (let i = 0; i < 60; i++) {
+    const mid = (lo + hi) / 2;
+    if (incidenceAt(mid) > target) hi = mid;
+    else lo = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+export interface MoonfallOptions {
+  // Contact incidence from local vertical: 0 head-on, 90 grazing. Default 45 (canonical giant impact).
+  impactAngleDeg?: number;
+}
+
 export interface MoonfallScenario {
   t0Ms: number;
   realState: State;
@@ -64,16 +113,22 @@ export interface MoonfallScenario {
   brakedState: State;
   brakeDvKmS: number;
   targetPerigeeKm: number;
+  targetImpactAngleDeg: number;
   impactMs: number;
   impactEtaMs: number;
   impactR: Vec3;
   impactSpeedKmS: number;
+  impactAngleDeg: number; // incidence from local inward vertical (deg)
+  flightPathAngleDeg: number; // above local horizontal (deg)
+  impactTangentKmS: number;
+  impactRadialKmS: number;
+  groundSpeedKmS: number; // relative to rotating Earth surface
   impactLatDeg: number;
   impactLonDeg: number;
   impactWorldDir: Vec3;
 }
 
-export function createMoonfallScenario(tMs = Date.now()): MoonfallScenario {
+export function createMoonfallScenario(tMs = Date.now(), opts: MoonfallOptions = {}): MoonfallScenario {
   const realState = realMoonState(tMs);
   const r0 = norm(realState.r);
   const rhat = { x: realState.r.x / r0, y: realState.r.y / r0, z: realState.r.z / r0 };
@@ -82,8 +137,9 @@ export function createMoonfallScenario(tMs = Date.now()): MoonfallScenario {
   // Prograde tangential unit vector in the Moon's real instantaneous orbital plane.
   const that = cross(hhat, rhat);
 
-  // Park the Moon at the current distance as apogee and aim perigee just inside contact.
-  const targetPerigeeKm = R_CONTACT_KM - 50;
+  const targetImpactAngleDeg = Math.max(5, Math.min(88, opts.impactAngleDeg ?? DEFAULT_IMPACT_ANGLE_DEG));
+  // Aim perigee inside Earth so contact occurs near-vertical enough for a canonical ~45 deg impact.
+  const targetPerigeeKm = perigeeForIncidence(r0, targetImpactAngleDeg);
   const vTarget = Math.sqrt((2 * MU_EM * targetPerigeeKm) / (r0 * (r0 + targetPerigeeKm)));
   const brakedState: State = {
     r: { ...realState.r },
@@ -104,9 +160,19 @@ export function createMoonfallScenario(tMs = Date.now()): MoonfallScenario {
   const impactDtS = (lo + hi) / 2;
   const impactState = propagate(brakedState, impactDtS, MU_EM);
   const impactMs = tMs + impactDtS * 1000;
-  const gmst = satellite.gstime(new Date(impactMs));
-  const { latDeg: impactLatDeg, lonDeg: impactLonDeg } = impactLatLon(impactState.r, gmst);
+  const gast = gastRad(impactMs);
+  const { latDeg: impactLatDeg, lonDeg: impactLonDeg } = impactLatLon(impactState.r, gast);
   const ri = norm(impactState.r);
+  const rhatI = { x: impactState.r.x / ri, y: impactState.r.y / ri, z: impactState.r.z / ri };
+  const vrOut = dot(impactState.v, rhatI);
+  const vtVec = sub(impactState.v, { x: rhatI.x * vrOut, y: rhatI.y * vrOut, z: rhatI.z * vrOut });
+  const impactTangentKmS = norm(vtVec);
+  const impactRadialKmS = Math.max(0, -vrOut);
+  const impactAngleDeg = (Math.atan2(impactTangentKmS, impactRadialKmS) * 180) / Math.PI;
+  const flightPathAngleDeg = 90 - impactAngleDeg;
+  // Earth surface eastward velocity at the impact point (EQD z is the rotation pole).
+  const surfVel = { x: -OMEGA_EARTH_RAD_S * impactState.r.y, y: OMEGA_EARTH_RAD_S * impactState.r.x, z: 0 };
+  const groundSpeedKmS = norm(sub(impactState.v, surfVel));
 
   return {
     t0Ms: tMs,
@@ -116,10 +182,16 @@ export function createMoonfallScenario(tMs = Date.now()): MoonfallScenario {
     brakedState,
     brakeDvKmS,
     targetPerigeeKm,
+    targetImpactAngleDeg,
     impactMs,
     impactEtaMs: impactMs - tMs,
     impactR: impactState.r,
     impactSpeedKmS: norm(impactState.v),
+    impactAngleDeg,
+    flightPathAngleDeg,
+    impactTangentKmS,
+    impactRadialKmS,
+    groundSpeedKmS,
     impactLatDeg,
     impactLonDeg,
     impactWorldDir: { x: impactState.r.x / ri, y: impactState.r.y / ri, z: impactState.r.z / ri },
@@ -130,7 +202,8 @@ export interface MoonfallState {
   r: Vec3;
   distKm: number;
   speedKmS: number;
-  tideM: number;
+  tideM: number; // equilibrium potential amplitude H (metres)
+  tideResponseM: number; // Love-number response h2*H (metres)
   visualTideAmp: number;
   roche: boolean;
   atImpact: boolean;
@@ -145,6 +218,7 @@ export function moonfallStateAt(sc: MoonfallScenario, tMs: number, braked: boole
       distKm,
       speedKmS: norm(sc.realState.v),
       tideM: equilibriumTideM(distKm),
+      tideResponseM: tideResponseM(distKm),
       visualTideAmp: visualTideAmp(distKm),
       roche: false,
       atImpact: false,
@@ -158,6 +232,7 @@ export function moonfallStateAt(sc: MoonfallScenario, tMs: number, braked: boole
     distKm,
     speedKmS: norm(st.v),
     tideM: equilibriumTideM(distKm),
+    tideResponseM: tideResponseM(distKm),
     visualTideAmp: visualTideAmp(distKm),
     roche: distKm <= ROCHE_LIMIT_KM,
     atImpact: t >= sc.impactMs - 0.5,
@@ -165,6 +240,6 @@ export function moonfallStateAt(sc: MoonfallScenario, tMs: number, braked: boole
 }
 
 export function formatMassTnt(speedKmS: number): number {
-  const energyJ = 0.5 * (MU_MOON / 6.6743e-20) * Math.pow(speedKmS * 1000, 2); // kg via G in SI
+  const energyJ = 0.5 * (GM_MOON / 6.6743e-20) * Math.pow(speedKmS * 1000, 2); // kg via G in SI
   return energyJ / 4.184e15; // megatons TNT equivalent
 }

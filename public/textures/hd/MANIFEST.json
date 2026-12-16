@@ -1,0 +1,72 @@
+[
+  {
+    "file": "earth_day_4096.webp",
+    "width": 4096,
+    "height": 2048,
+    "bytes": 1163066,
+    "sourceUrl": "https://eoimages.gsfc.nasa.gov/images/imagerecords/73000/73909/world.topo.bathy.200412.3x5400x2700.jpg",
+    "license": "Public domain (NASA; U.S. Government work; not copyrighted)",
+    "credit": "NASA Earth Observatory / NASA Goddard Space Flight Center; Blue Marble Next Generation with Topography and Bathymetry, December 2004; Blue Marble data courtesy of Reto Stockli (NASA/GSFC)",
+    "modified": "Retrieved via Internet Archive Wayback Machine snapshot (2026-10-28) because eoimages.gsfc.nasa.gov timed out; resized 5400x2700 to 4096x2048; JPEG converted to WebP quality 90."
+  },
+  {
+    "file": "earth_night_4096.webp",
+    "width": 4096,
+    "height": 2048,
+    "bytes": 332236,
+    "sourceUrl": "https://www.solarsystemscope.com/textures/download/8k_earth_nightmap.jpg",
+    "license": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
+    "credit": "Solar System Scope - Solar Textures (https://www.solarsystemscope.com/textures/); based on NASA elevation and imagery data",
+    "modified": "Resized 8192x4096 to 4096x2048; JPEG converted to WebP quality 88."
+  },
+  {
+    "file": "earth_clouds_4096.webp",
+    "width": 4096,
+    "height": 2048,
+    "bytes": 2467072,
+    "sourceUrl": "https://www.solarsystemscope.com/textures/download/8k_earth_clouds.jpg",
+    "license": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
+    "credit": "Solar System Scope - Solar Textures (https://www.solarsystemscope.com/textures/); based on NASA elevation and imagery data",
+    "modified": "Resized 8192x4096 to 4096x2048; JPEG converted to WebP quality 88."
+  },
+  {
+    "file": "earth_specular_2048.webp",
+    "width": 2048,
+    "height": 1024,
+    "bytes": 115644,
+    "sourceUrl": "https://www.solarsystemscope.com/textures/download/2k_earth_specular_map.tif",
+    "license": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
+    "credit": "Solar System Scope - Solar Textures (https://www.solarsystemscope.com/textures/); based on NASA elevation and imagery data",
+    "modified": "Converted TIFF to WebP quality 90 at native 2048x1024; no resize."
+  },
+  {
+    "file": "earth_normal_2048.webp",
+    "width": 2048,
+    "height": 1024,
+    "bytes": 28140,
+    "sourceUrl": "https://www.solarsystemscope.com/textures/download/2k_earth_normal_map.tif",
+    "license": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
+    "credit": "Solar System Scope - Solar Textures (https://www.solarsystemscope.com/textures/); based on NASA elevation and imagery data",
+    "modified": "Converted TIFF to WebP quality 90 at native 2048x1024; no resize."
+  },
+  {
+    "file": "moon_color_4096.webp",
+    "width": 4096,
+    "height": 2048,
+    "bytes": 1761958,
+    "sourceUrl": "https://svs.gsfc.nasa.gov/vis/a000000/a004700/a004720/lroc_color_poles_4k.tif",
+    "license": "Public domain (NASA work; not copyrighted; credit requested by NASA SVS)",
+    "credit": "NASA's Scientific Visualization Studio - CGI Moon Kit (SVS 4720, https://svs.gsfc.nasa.gov/4720); LROC WAC color mosaic from the LRO LROC team",
+    "modified": "8-bit sRGB TIFF converted to WebP quality 90; no resize."
+  },
+  {
+    "file": "moon_normal_2048.webp",
+    "width": 2048,
+    "height": 1024,
+    "bytes": 665382,
+    "sourceUrl": "https://svs.gsfc.nasa.gov/vis/a000000/a004700/a004720/ldem_16.tif",
+    "license": "Public domain (NASA LOLA source data; derived work provided under the same terms)",
+    "credit": "Derived for OrbitWatch from NASA's Scientific Visualization Studio CGI Moon Kit (SVS 4720, https://svs.gsfc.nasa.gov/4720) LOLA DEM; LRO LOLA instrument team",
+    "modified": "Derived normal map: LOLA 16 ppd DEM (5760x2880) resampled to 4096x2048; spherical finite-difference normals with 2x vertical exaggeration and pole slope clamp; downsampled to 2048x1024; RGB tangent-space WebP quality 90. Not an original NASA product."
+  }
+]

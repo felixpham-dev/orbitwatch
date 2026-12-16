@@ -128,14 +128,14 @@
         <section id="mf-left" class="mf-left" hidden aria-label="Moonfall controls">
           <div class="mf-topline">
             <span class="mf-era">Hypothetical scenario</span>
-            <span id="mf-phase" class="mf-phase">Real orbit</span>
+            <span id="mf-phase" class="mf-phase" aria-live="polite">Real orbit</span>
           </div>
-          <p class="sb-note" id="mf-blurb">Real Moon ephemeris at this moment. A hypothetical retrograde brake (<b id="mf-dv">—</b>) drops it onto an Earth-impacting transfer orbit. Orbital mechanics, tides and impact site are calculated; collision visuals are illustrative.</p>
+          <p class="sb-note" id="mf-blurb">Real Moon ephemeris at this moment. A hypothetical retrograde brake (<b id="mf-dv">—</b>) drops it onto a canonical ~45° Earth-impacting transfer orbit (~9.88 km/s at contact). Fall, tidal response and impact site are computed; the aftermath is illustrative.</p>
           <div class="mf-hero">
             <div class="mf-hero-label" id="mf-countdown-label">Real lunar state · now</div>
             <div class="mf-countdown" id="mf-countdown">—</div>
-            <div class="mf-hero-sub" id="mf-hero-sub">Waiting for brake</div>
-            <div class="mf-tide-row"><span>Equilibrium tide · sublunar point</span><b id="mf-tide">—</b></div>
+            <div class="mf-hero-sub" id="mf-hero-sub" aria-live="polite">Waiting for brake</div>
+            <div class="mf-tide-row"><span>Equilibrium tide h₂H · sublunar point</span><b id="mf-tide">—</b></div>
             <div class="mf-tide-track"><i id="mf-tide-bar"></i></div>
           </div>
           <div class="mf-btn-row">
@@ -145,10 +145,10 @@
           <div class="mf-playrow">
             <button id="mf-play" class="play-btn mf-play" type="button" aria-label="Play simulation" disabled>▶</button>
             <div id="mf-speeds" class="mf-speeds" role="group" aria-label="Moonfall simulation speed"></div>
-            <button id="mf-camera" class="ghost-btn active" type="button" aria-pressed="true" title="Toggle automatic cinematic camera">Auto cam</button>
+            <button id="mf-camera" class="ghost-btn active" type="button" aria-pressed="true" aria-label="Automatic cinematic camera" title="Toggle automatic cinematic camera">Auto cam</button>
           </div>
           <div id="mf-stats" class="mf-stats"></div>
-          <p class="sb-note" id="mf-note">Speed <b>Auto</b> compresses the five-day fall and slows into the final approach. Drag the globe to take over the camera; press <b>Auto cam</b> to resume cinematic framing.</p>
+          <p class="sb-note" id="mf-note">Speed <b>Auto</b> compresses the ~5-day fall and slows into the final approach. Drag the globe to take over the camera; press <b>Auto cam</b> to resume cinematic framing. Timings and visuals are illustrative, not a hydrocode simulation.</p>
         </section>
       </aside>
 
@@ -211,11 +211,11 @@
           <div class="mf-panel-block">
             <div class="section-head"><span class="eyebrow">Timeline</span><span class="hint">computed</span></div>
             <ol class="mf-timeline" id="mf-timeline">
-              <li data-mf-phase="real"><span>01</span><div><b>Real orbit</b><small>Current geocentric lunar state</small></div></li>
-              <li data-mf-phase="fall"><span>02</span><div><b>Transfer fall</b><small>Two-body Earth–Moon orbit, ~5 days</small></div></li>
-              <li data-mf-phase="roche"><span>03</span><div><b>Tidal stress / Roche limit</b><small>18,400 km fluid limit — rigid Moon stretches and cracks but holds together</small></div></li>
-              <li data-mf-phase="impact"><span>04</span><div><b>Contact</b><small>Moon shatters on impact at ~9.9 km/s</small></div></li>
-              <li data-mf-phase="aftermath"><span>05</span><div><b>Aftermath</b><small>Magma ocean, crust shards, ejecta disk (illustrative)</small></div></li>
+              <li data-mf-phase="real"><span>01</span><div><b>Real orbit</b><small>Current geocentric lunar state (observed ephemeris)</small></div></li>
+              <li data-mf-phase="fall"><span>02</span><div><b>Transfer fall</b><small>Two-body Earth–Moon orbit, ~5 days; canonical ~45° entry</small></div></li>
+              <li data-mf-phase="roche"><span>03</span><div><b>Tidal stress / Roche limit</b><small>Fluid Roche 18,400 km (idealized) · rigid idealization ~9,500 km. Moon stretches, cracks, sheds near-side dust and forms a teardrop/L1 bulge while largely coherent</small></div></li>
+              <li data-mf-phase="impact"><span>04</span><div><b>Contact</b><small>Moon shatters on impact at ~9.88 km/s; Earth survives</small></div></li>
+              <li data-mf-phase="aftermath"><span>05</span><div><b>Aftermath</b><small>Magma ocean, crust/melt debris, vapor/steam pulse and debris disk (illustrative)</small></div></li>
             </ol>
           </div>
           <div class="mf-panel-block">
@@ -223,15 +223,16 @@
             <div id="mf-metrics" class="stats mf-metrics"></div>
           </div>
           <div class="mf-panel-block">
-            <div class="section-head"><span class="eyebrow">What is real</span><span class="hint">honest notes</span></div>
-            <p class="sb-note">Real lunar ephemeris (Brown lunar theory via Astronomy Engine), true-equator-of-date frame, Earth GMST. Fall trajectory, contact time, impact speed, impact coordinates and equilibrium tide come from two-body gravity and a tidal scaling law.</p>
-            <p class="sb-note">A rigid Moon's Roche limit (~9,500 km) is reached only moments before contact at this speed, so it stays largely intact with tidal stretching and glowing cracks until impact. At ~9.9 km/s (below Earth's 11.2 km/s escape velocity) Earth is not obliterated; the expected outcome is a global magma ocean, shattered crust, vapor plume and a hot ejecta disk, as shown here.</p>
-            <p class="sb-note">Illustrative: the brake itself is impossible in nature; tidal bulge is exaggerated ×120; crust shards, plume, lava shader and ejecta disk are a stylised visualization, not a hydrocode simulation.</p>
+            <div class="section-head"><span class="eyebrow">What is real</span><span class="hint">observed · computed · illustrative</span></div>
+            <p class="sb-note"><b>Observed:</b> real lunar ephemeris (Brown lunar theory via Astronomy Engine), true-equator-of-date frame, Earth GMST.</p>
+            <p class="sb-note"><b>Computed:</b> a hypothetical brake onto a canonical ~45° entry trajectory (perigee solved numerically; ~9.88 km/s Earth-centred at contact, 8,108 km). Two-body gravity plus tidal response h₂H gives the fall, contact point and equilibrium tide (~0.22 m at present distance, ~23 km at contact); solar tide and other uncertainties are omitted. The fluid Roche limit (18,400 km) is an idealized reference; a rigid body's idealization is ~9,500 km. The Moon stays largely coherent to contact — stretching, cracking, shedding near-side material/dust, with teardrop/L1 deformation near contact — then shatters on contact. Earth absorbs only ~1.5% of its gravitational binding energy, survives, and becomes a magma ocean with crust/melt debris, a vapor/steam pulse and a debris disk.</p>
+            <p class="sb-note"><b>Illustrative:</b> the brake itself is impossible in nature; the tidal bulge is exaggerated ×10 for visibility; crust shards, plume, lava shader and debris disk are stylised visuals, not a hydrocode simulation.</p>
+            <p class="sb-note"><b>Credits:</b> texture sources and licenses (NASA, Solar System Scope CC BY 4.0) are listed in <a href="CREDITS.md" target="_blank" rel="noopener">CREDITS.md</a>.</p>
           </div>
         </div>
       </aside>
 
-      <div id="attribution">SGP4 · satellite.js — catalog CelesTrak GP — Moon: Astronomy Engine — imagery NASA / three.js</div>
+      <div id="attribution">SGP4 · satellite.js — catalog CelesTrak GP — Moon: Astronomy Engine — imagery NASA / Solar System Scope (CC BY 4.0) / three.js — <a href="CREDITS.md" target="_blank" rel="noopener">credits</a></div>
       <div id="tooltip" hidden></div>
       <div id="sat-label" hidden><i></i><span></span></div>
       <div id="sb-modal" class="sb-modal" hidden role="dialog" aria-modal="true" aria-labelledby="sb-modal-title">

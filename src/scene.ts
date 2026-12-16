@@ -4,53 +4,13 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { SimplexNoise } from 'three/addons/math/SimplexNoise.js';
 import type { Cat } from './types.ts';
 import { CAT_META } from './lib/categories.ts';
 import { earthLocalToLatLon, latLonToEarthLocal } from './lib/orbitMath.ts';
 
-const EARTH_VERT = /* glsl */ `
-  uniform vec3 uTideAxis;
-  uniform float uTideAmp;
-  uniform vec3 uImpactAxis;
-  uniform float uImpactFx;
-  varying vec2 vUv;
-  varying vec3 vNormalW;
-  varying vec3 vViewDir;
-  varying vec3 vLocalDir;
-  void main() {
-    vUv = uv;
-    vec3 dir = normalize(position);
-    vLocalDir = dir;
-    float c = clamp(dot(dir, normalize(uTideAxis)), -1.0, 1.0);
-    float tide = (1.5 * c * c - 0.5) * uTideAmp;
-    float blast = 0.0;
-    if (uImpactFx >= 0.0) {
-      float ang = acos(clamp(dot(dir, normalize(uImpactAxis)), -1.0, 1.0));
-      float shockR = min(3.14159, 0.03 + uImpactFx * 0.4);
-      float wave = exp(-pow((ang - shockR) / 0.16, 2.0)) * (1.0 - smoothstep(5.4, 7.8, uImpactFx));
-      float crater = exp(-pow(ang / (0.18 + uImpactFx * 0.12), 2.0)) * exp(-uImpactFx * 0.25);
-      blast = wave * 0.04 - crater * 0.055;
-    }
-    vec3 displaced = dir * (length(position) + tide + blast);
-    vec4 wp = modelMatrix * vec4(displaced, 1.0);
-    vNormalW = normalize(mat3(modelMatrix) * normal);
-    vViewDir = normalize(cameraPosition - wp.xyz);
-    gl_Position = projectionMatrix * viewMatrix * wp;
-  }
-`;
-
-const EARTH_FRAG = /* glsl */ `
-  uniform sampler2D uDayMap;
-  uniform sampler2D uNightMap;
-  uniform sampler2D uSpecMap;
-  uniform vec3 uSunDir;
-  uniform vec3 uImpactAxis;
-  uniform float uImpactFx;
-  varying vec2 vUv;
-  varying vec3 vNormalW;
-  varying vec3 vViewDir;
-  varying vec3 vLocalDir;
-
+// Shared GLSL: 3D value/Voronoi noise + blackbody ramp + decelerating shock radius.
+const GLSL_NOISE = /* glsl */ `
   float hash13(vec3 p3) {
     p3 = fract(p3 * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
@@ -70,6 +30,113 @@ const EARTH_FRAG = /* glsl */ `
     float k = hash13(i + vec3(1.0, 1.0, 1.0));
     return mix(mix(mix(a, b, f.x), mix(c, d, f.x), f.y), mix(mix(e, g, f.x), mix(h, k, f.x), f.y), f.z);
   }
+  vec3 hash33(vec3 p3) {
+    p3 = fract(p3 * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yxz + 33.33);
+    return fract((p3.xxy + p3.yxx) * p3.zyx);
+  }
+  // F2-F1 Voronoi edge distance: 0 on plate boundaries, larger inside plates.
+  float voronoiEdge(vec3 x) {
+    vec3 n = floor(x);
+    vec3 f = fract(x);
+    float f1 = 8.0;
+    float f2 = 8.0;
+    for (int k = -1; k <= 1; k++) {
+      for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+          vec3 g = vec3(float(i), float(j), float(k));
+          vec3 o = hash33(n + g);
+          vec3 r = g + o - f;
+          float dd = dot(r, r);
+          if (dd < f1) { f2 = f1; f1 = dd; }
+          else if (dd < f2) { f2 = dd; }
+        }
+      }
+    }
+    return sqrt(f2) - sqrt(f1);
+  }
+`;
+
+const GLSL_FX = /* glsl */ `
+  vec3 blackbody(float k) {
+    vec3 c = vec3(1.0, 0.16, 0.0);
+    c = mix(c, vec3(1.0, 0.42, 0.0), smoothstep(900.0, 1500.0, k));
+    c = mix(c, vec3(1.0, 0.62, 0.24), smoothstep(1500.0, 2400.0, k));
+    c = mix(c, vec3(1.0, 0.82, 0.58), smoothstep(2400.0, 3600.0, k));
+    c = mix(c, vec3(1.0, 0.94, 0.86), smoothstep(3600.0, 5500.0, k));
+    c = mix(c, vec3(0.80, 0.86, 1.0), smoothstep(6000.0, 10000.0, k));
+    return c;
+  }
+  float shockRadius(float t) {
+    return 0.03 + 3.2 * (1.0 - exp(-t * 0.075));
+  }
+  float angleBetween(vec3 a, vec3 b) {
+    return atan(length(cross(a, b)), dot(a, b));
+  }
+`;
+
+const EARTH_VERT = /* glsl */ `
+  uniform vec3 uTideAxis;
+  uniform float uTideAmp;
+  uniform vec3 uImpactAxis;
+  uniform float uImpactFx;
+  varying vec2 vUv;
+  varying vec3 vNormalW;
+  varying vec3 vViewDir;
+  varying vec3 vLocalDir;
+  ${GLSL_FX}
+  float radiusOffset(vec3 dir) {
+    float c = clamp(dot(dir, normalize(uTideAxis)), -1.0, 1.0);
+    float tide = (1.5 * c * c - 0.5) * uTideAmp;
+    float blast = 0.0;
+    if (uImpactFx >= 0.0) {
+      float ang = angleBetween(dir, normalize(uImpactAxis));
+      float shockR = shockRadius(uImpactFx);
+      float wave = exp(-pow((ang - shockR) / 0.16, 2.0)) * (1.0 - smoothstep(18.0, 34.0, uImpactFx));
+      float crater = exp(-pow(ang / (0.18 + uImpactFx * 0.12), 2.0)) * exp(-uImpactFx * 0.2);
+      blast = wave * 0.035 - crater * 0.05;
+    }
+    return tide + blast;
+  }
+  void main() {
+    vUv = uv;
+    vec3 dir = normalize(position);
+    vLocalDir = dir;
+    float baseR = length(position);
+    float r = baseR + radiusOffset(dir);
+    vec3 displaced = dir * r;
+    // Deformed normal from finite differences of the displaced radius field.
+    vec3 ref = abs(dir.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 t1 = normalize(cross(dir, ref));
+    vec3 t2 = cross(dir, t1);
+    float eps = 0.0035;
+    vec3 d1 = normalize(dir + t1 * eps);
+    vec3 d2 = normalize(dir + t2 * eps);
+    vec3 p0 = dir * r;
+    vec3 p1 = d1 * (baseR + radiusOffset(d1));
+    vec3 p2 = d2 * (baseR + radiusOffset(d2));
+    vec3 n = normalize(cross(p1 - p0, p2 - p0));
+    if (dot(n, dir) < 0.0) n = -n;
+    vec4 wp = modelMatrix * vec4(displaced, 1.0);
+    vNormalW = normalize(mat3(modelMatrix) * n);
+    vViewDir = normalize(cameraPosition - wp.xyz);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const EARTH_FRAG = /* glsl */ `
+  uniform sampler2D uDayMap;
+  uniform sampler2D uNightMap;
+  uniform sampler2D uSpecMap;
+  uniform vec3 uSunDir;
+  uniform vec3 uImpactAxis;
+  uniform float uImpactFx;
+  varying vec2 vUv;
+  varying vec3 vNormalW;
+  varying vec3 vViewDir;
+  varying vec3 vLocalDir;
+  ${GLSL_NOISE}
+  ${GLSL_FX}
 
   void main() {
     vec3 N = normalize(vNormalW);
@@ -95,35 +162,41 @@ const EARTH_FRAG = /* glsl */ `
     if (uImpactFx >= 0.0) {
       float t = uImpactFx;
       vec3 ld = normalize(vLocalDir);
-      float ang = acos(clamp(dot(ld, normalize(uImpactAxis)), -1.0, 1.0));
-      float shockR = min(3.14159, 0.03 + t * 0.4);
-      float ringFade = smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(6.4, 7.8, t));
-      float ring = exp(-pow((ang - shockR) / 0.07, 2.0)) * ringFade;
-      float inside = 1.0 - smoothstep(shockR - 0.35, shockR + 0.02, ang);
-      float zone = exp(-ang * 0.85);
-      float n1 = vnoise(ld * 11.0 + vec3(1.7, 9.2, 3.4));
-      float n2 = vnoise(ld * 27.0 + vec3(4.1, 2.3, 8.7));
-      float cracks = 1.0 - smoothstep(0.008, 0.032, abs(n1 - 0.5) + abs(n2 - 0.5) * 0.45);
-      float heat = inside * (1.0 - exp(-t * 1.25)) * (0.16 + 0.32 * exp(-t * 0.15)) * zone;
-      float coolCrust = inside * (1.0 - exp(-t * 1.25)) * (0.14 + 0.5 * exp(-t * 0.35));
-      // Cooling crust plates with molten rifts between them: dark basalt rafts over a glowing magma ocean.
-      float plateN = vnoise(ld * 3.4 + vec3(11.0, 4.0, 7.0)) * 0.62 + vnoise(ld * 8.2 + vec3(2.0, 9.0, 5.0)) * 0.38;
-      float raft = smoothstep(0.4, 0.58, plateN) * inside * (1.0 - exp(-t * 1.15));
-      float plateEdge = (1.0 - smoothstep(0.0, 0.07, abs(plateN - 0.49))) * inside * (1.0 - exp(-t * 0.9));
-      float molten = (1.0 - raft) * inside * (1.0 - exp(-t * 1.25)) * (0.55 + 0.45 * exp(-t * 0.035));
-      float crack = cracks * inside * (0.4 + 0.6 * exp(-t * 0.22)) * (0.4 + 0.6 * zone);
-      float core = exp(-pow(ang / (0.1 + t * 0.26), 2.0)) * exp(-t * 1.6);
-      float scar = exp(-ang * 1.6) * smoothstep(0.15, 1.0, t) * (0.35 + 0.65 * exp(-t * 0.04));
-      col = mix(col, col * 0.14 + vec3(0.055, 0.022, 0.014), coolCrust * 0.85);
-      col = mix(col, col * 0.08 + vec3(0.018, 0.01, 0.008), raft * 0.96);
-      col += vec3(1.0, 0.14, 0.015) * heat * 0.3;
-      col += vec3(1.0, 0.24, 0.03) * molten * 1.0;
-      col += vec3(1.0, 0.42, 0.08) * plateEdge * 0.75;
-      col += vec3(1.0, 0.5, 0.12) * crack * 1.05;
-      col += vec3(1.0, 0.32, 0.06) * scar * 0.65;
-      col += vec3(1.0, 0.6, 0.24) * ring * inside * 1.5;
-      col += vec3(1.0, 0.72, 0.34) * ring * 1.1;
-      col += vec3(1.0, 0.88, 0.7) * core * 2.2;
+      vec3 ax = normalize(uImpactAxis);
+      float ang = angleBetween(ld, ax);
+      float shockR = shockRadius(t);
+      float inside = 1.0 - smoothstep(shockR - 0.22, shockR + 0.02, ang);
+      float zone = exp(-ang * 0.95);
+      float cool = exp(-t * 0.035);
+      // Warped Voronoi plates: 1 inside crust rafts, 0 along rifts/melt.
+      vec3 warp = vec3(
+        vnoise(ld * 2.2 + vec3(1.0, 2.0, 3.0)),
+        vnoise(ld * 2.2 + vec3(4.0, 5.0, 6.0)),
+        vnoise(ld * 2.2 + vec3(7.0, 8.0, 9.0))
+      );
+      float edge = voronoiEdge(ld * 4.2 + (warp - 0.5) * 0.8);
+      float raftField = smoothstep(0.01, 0.038, edge);
+      // Impact epicentre stays a molten pool longer than the wider melt sheet.
+      float pool = exp(-pow(ang / (0.32 + t * 0.06), 2.0));
+      float crustForm = (1.0 - exp(-max(t - 1.0, 0.0) * 0.28)) * inside * (1.0 - 0.8 * pool * exp(-t * 0.12));
+      float crust = raftField * crustForm;
+      float melt = inside * (1.0 - crust);
+      float T = mix(850.0, 1450.0, clamp(zone * 0.7 + cool * 0.28 + 0.04, 0.0, 1.0));
+      float swirl = 0.62 + 0.7 * vnoise(ld * 9.0 + vec3(1.3, 4.1, 2.7));
+      vec3 lava = blackbody(T) * vec3(1.0, 0.78, 0.72) * (0.4 * swirl * (0.45 + 0.55 * cool) * (0.25 + 0.75 * zone));
+      // Cooling basalt rafts still receive day/night sun shading.
+      vec3 raftCol = col * 0.22 + vec3(0.018, 0.015, 0.012) + vec3(0.02, 0.013, 0.009) * max(d, 0.0);
+      col = mix(col, raftCol, crust * 0.92);
+      col = mix(col, lava, clamp(melt, 0.0, 1.0) * 0.92);
+      float rift = (1.0 - raftField) * inside * smoothstep(0.8, 2.5, t) * exp(-t * 0.048) * (0.01 + 0.99 * zone * zone);
+      float ring = exp(-pow((ang - shockR) / 0.085, 2.0)) * inside * (1.0 - smoothstep(13.0, 27.0, t)) * smoothstep(0.0, 0.3, t);
+      float core = exp(-pow(ang / (0.10 + t * 0.30), 2.0)) * exp(-t * 1.45);
+      float scar = exp(-ang * 2.2) * smoothstep(0.2, 1.5, t) * exp(-t * 0.045) * inside;
+      col += blackbody(mix(1050.0, 1350.0, exp(-t * 0.025))) * vec3(1.0, 0.85, 0.75) * rift;
+      col += blackbody(1900.0) * ring * 0.4;
+      col += blackbody(4200.0) * core * 1.1;
+      col += blackbody(mix(1700.0, 1150.0, smoothstep(0.0, 40.0, t))) * vec3(1.0, 0.85, 0.75) * scar * 0.24;
+      col = min(col, vec3(1.2));
     }
 
     gl_FragColor = vec4(col, 1.0);
@@ -140,6 +213,7 @@ const CLOUD_FRAG = /* glsl */ `
   varying vec2 vUv;
   varying vec3 vNormalW;
   varying vec3 vLocalDir;
+  ${GLSL_FX}
   void main() {
     // The texture stores cloud density in alpha (RGB is flat white).
     float density = smoothstep(0.04, 0.55, texture2D(uCloudsMap, vUv).a);
@@ -148,13 +222,14 @@ const CLOUD_FRAG = /* glsl */ `
     vec3 col = mix(vec3(0.012, 0.018, 0.04), vec3(0.92, 0.93, 0.95), lit);
     if (uImpactFx >= 0.0) {
       float t = uImpactFx;
-      float ang = acos(clamp(dot(normalize(vLocalDir), normalize(uImpactAxis)), -1.0, 1.0));
-      float shockR = min(3.14159, 0.03 + t * 0.4);
-      float inside = 1.0 - smoothstep(shockR - 0.3, shockR + 0.12, ang);
-      float heat = inside * (1.0 - exp(-t * 2.0)) * exp(-t * 0.15);
-      float ring = exp(-pow((ang - shockR) / 0.10, 2.0)) * (1.0 - smoothstep(6.2, 7.6, t));
-      density *= 1.0 - 0.8 * inside * smoothstep(0.1, 1.5, t);
-      col = mix(col, vec3(1.0, 0.42, 0.12) * 1.15, clamp(heat * 0.6 + ring * 0.75, 0.0, 1.0));
+      float ang = angleBetween(normalize(vLocalDir), normalize(uImpactAxis));
+      float shockR = shockRadius(t);
+      float inside = 1.0 - smoothstep(shockR - 0.25, shockR + 0.1, ang);
+      float heat = inside * (1.0 - exp(-t * 1.4)) * exp(-t * 0.07) * (1.0 - smoothstep(26.0, 55.0, t));
+      float ring = exp(-pow((ang - shockR) / 0.11, 2.0)) * (1.0 - smoothstep(16.0, 32.0, t)) * smoothstep(0.0, 0.3, t);
+      density *= 1.0 - 0.7 * inside * smoothstep(0.05, 1.5, t);
+      col = mix(col, vec3(0.19, 0.17, 0.16) * (0.35 + 0.65 * lit), clamp(heat * 0.55, 0.0, 1.0));
+      col = mix(col, vec3(0.9, 0.42, 0.18), clamp(ring * 0.3, 0.0, 1.0));
     }
     float alpha = density * (0.1 + 0.78 * lit) * 0.9;
     gl_FragColor = vec4(col, alpha);
@@ -182,6 +257,7 @@ const ATMO_FRAG = /* glsl */ `
   varying vec3 vNormalW;
   varying vec3 vNormalV;
   varying vec3 vLocalDir;
+  ${GLSL_FX}
   void main() {
     // Back-side shell: dot ranges 0 (outer silhouette) .. -0.33 (at Earth's limb). Fade the halo outward.
     float limb = clamp(-dot(vNormalV, vec3(0.0, 0.0, 1.0)) / 0.33, 0.0, 1.0);
@@ -190,11 +266,15 @@ const ATMO_FRAG = /* glsl */ `
     vec3 col = mix(vec3(0.035, 0.09, 0.3), vec3(0.26, 0.52, 1.0), sunFacing);
     if (uImpactFx >= 0.0) {
       float t = uImpactFx;
-      float ang = acos(clamp(dot(normalize(vLocalDir), normalize(uImpactAxis)), -1.0, 1.0));
-      float shockR = min(3.14159, 0.03 + t * 0.4);
-      float hot = exp(-pow((ang - shockR) / 0.45, 2.0)) * (1.0 - smoothstep(5.5, 8.0, t));
-      float burn = (1.0 - exp(-t * 1.2)) * (0.55 + 0.45 * exp(-t * 0.04));
-      col = mix(col, vec3(1.0, 0.30, 0.06) * 1.7, clamp(burn * 0.55 + hot * 0.8, 0.0, 1.0));
+      float ang = angleBetween(normalize(vLocalDir), normalize(uImpactAxis));
+      float shockR = shockRadius(t);
+      float nearImpact = exp(-pow(ang / 1.15, 2.0));
+      float hot = (1.0 - exp(-t * 1.4)) * exp(-t * 0.06) * (1.0 - smoothstep(28.0, 60.0, t));
+      vec3 warm = vec3(1.0, 0.42, 0.16);
+      col = mix(col, warm, clamp(nearImpact * hot * 0.34, 0.0, 1.0));
+      col = mix(col, vec3(0.3, 0.27, 0.25), clamp(hot * 0.1, 0.0, 1.0));
+      float ring = exp(-pow((ang - shockR) / 0.28, 2.0)) * (1.0 - smoothstep(13.0, 27.0, t)) * smoothstep(0.0, 0.3, t);
+      col += warm * ring * 0.16;
     }
     gl_FragColor = vec4(col * glow, 1.0);
   }
@@ -204,15 +284,24 @@ const MOON_VERT = /* glsl */ `
   uniform vec3 uTidalAxis;
   uniform float uStretch;
   varying vec3 vNormalW;
+  varying vec3 vNormalL;
   varying vec3 vPos;
   varying vec2 vUv;
   void main() {
     vec3 p = position;
     vec3 ax = normalize(uTidalAxis);
+    vec3 nrm = normalize(normal);
     float along = dot(p, ax);
-    p += ax * (along * uStretch) - (p - ax * along) * (uStretch * 0.55);
+    float s = uStretch;
+    // Teardrop toward Earth (+x local): stretch the near side more than the far side, compress across.
+    float facing = along >= 0.0 ? 1.55 : 0.55;
+    float axialScale = 1.0 + s * facing;
+    float perpScale = 1.0 - s * 0.5;
+    p += ax * (along * s * facing) - (p - ax * along) * (s * 0.5);
+    vec3 n = normalize(ax * (dot(nrm, ax) / axialScale) + (nrm - ax * dot(nrm, ax)) / perpScale);
     vec4 wp = modelMatrix * vec4(p, 1.0);
-    vNormalW = normalize(mat3(modelMatrix) * normal);
+    vNormalW = normalize(mat3(modelMatrix) * n);
+    vNormalL = n;
     vPos = p;
     vUv = uv;
     gl_Position = projectionMatrix * viewMatrix * wp;
@@ -224,20 +313,29 @@ const MOON_FRAG = /* glsl */ `
   uniform vec3 uSunDir;
   uniform float uRoche;
   varying vec3 vNormalW;
+  varying vec3 vNormalL;
   varying vec3 vPos;
   varying vec2 vUv;
+  ${GLSL_NOISE}
   void main() {
     vec3 N = normalize(vNormalW);
     float d = dot(N, normalize(uSunDir));
     float lit = smoothstep(-0.08, 0.45, d);
-    float shade = 0.045 + 1.02 * lit;
+    float shade = 0.04 + 1.02 * lit;
     vec3 base = texture2D(uMoonMap, vUv).rgb;
     vec3 col = base * shade;
     if (uRoche > 0.001) {
-      float crack = abs(sin(vPos.x * 13.0 + sin(vPos.y * 9.0)) * sin(vPos.z * 11.0 + vPos.x * 5.0));
-      float glow = smoothstep(0.55, 0.96, 1.0 - crack) * uRoche;
-      col += vec3(1.0, 0.34, 0.07) * glow * (0.55 + 0.45 * (1.0 - lit));
-      col = mix(col, col * vec3(1.15, 0.82, 0.62), uRoche * 0.55);
+      vec3 dir = normalize(vPos);
+      vec3 q = dir * 4.2;
+      float n1 = vnoise(q + vec3(1.7, 4.2, 8.3));
+      float n2 = vnoise(q * 2.1 + vec3(5.1, 2.7, 3.3));
+      float edge = abs(n1 * 0.62 + n2 * 0.38 - 0.5);
+      float cracks = smoothstep(0.032, 0.003, edge);
+      float ang = atan(length(cross(dir, vec3(1.0, 0.0, 0.0))), dot(dir, vec3(1.0, 0.0, 0.0)));
+      float zone = exp(-ang * 0.85);
+      float glow = cracks * zone * smoothstep(0.35, 1.0, uRoche);
+      col = mix(col, col * vec3(1.08, 0.90, 0.78), uRoche * 0.3);
+      col += vec3(1.0, 0.3, 0.06) * glow * 0.4 * (1.0 - 0.35 * lit);
     }
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
@@ -264,12 +362,16 @@ const MF_EJECTA_VERT = /* glsl */ `
     gl_Position = projectionMatrix * mv;
     float dist = max(-mv.z, 0.1);
     float rad = length(p);
-    float alive = step(0.0, uFxTime - delay) * smoothstep(0.985, 1.03, rad);
+    // Permanently kill particles after their first return to Earth (avoids tunnelling through the core).
+    float vr0 = dot(aVel, radial);
+    float tHit = (aGrav > 1e-6 && vr0 > 0.0) ? vr0 / aGrav : 1e9;
+    float aliveHit = 1.0 - smoothstep(tHit * 0.94, tHit * 1.02, t);
+    float alive = step(0.0, uFxTime - delay) * smoothstep(0.985, 1.03, rad) * aliveHit;
     float temp = exp(-t * (0.32 + aSeed * 0.35));
     vec3 hot = mix(vec3(1.0, 0.26, 0.04), vec3(1.0, 0.9, 0.72), temp);
-    vColor = hot * (0.65 + 1.9 * temp);
-    vAlpha = alive * (0.35 + 0.65 * temp) * (1.0 - smoothstep(24.0, 42.0, uFxTime - delay));
-    gl_PointSize = aSize * uPixelRatio * (8.0 / dist) * (0.65 + 0.55 * temp);
+    vColor = hot * (0.45 + 0.9 * temp);
+    vAlpha = alive * (0.3 + 0.55 * temp) * (1.0 - smoothstep(24.0, 42.0, uFxTime - delay));
+    gl_PointSize = min(30.0 * uPixelRatio, aSize * uPixelRatio * (8.0 / dist) * (0.65 + 0.55 * temp));
     if (vAlpha <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   }
 `;
@@ -288,7 +390,7 @@ const MF_EJECTA_FRAG = /* glsl */ `
   }
 `;
 
-// Large soft additive blobs: impact vapour/fire plume volume.
+// Soft vapour/smoke plume volume: normal-blended blobs (hot early, cooling to grey-brown steam).
 const MF_PLUME_VERT = /* glsl */ `
   attribute vec3 aVel;
   attribute float aSize;
@@ -297,6 +399,7 @@ const MF_PLUME_VERT = /* glsl */ `
   uniform float uPixelRatio;
   varying vec3 vColor;
   varying float vAlpha;
+  varying float vSeed;
   void main() {
     float delay = aSeed * 0.35;
     float t = max(uFxTime - delay, 0.0);
@@ -305,12 +408,15 @@ const MF_PLUME_VERT = /* glsl */ `
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     gl_Position = projectionMatrix * mv;
     float dist = max(-mv.z, 0.1);
-    float life = exp(-t * (0.16 + aSeed * 0.13));
-    float size = aSize * (0.5 + t * 1.45);
-    gl_PointSize = min(190.0 * uPixelRatio, size * uPixelRatio * (165.0 / dist) * (0.4 + 0.6 * clamp(life, 0.0, 1.0)));
-    float temp = exp(-t * (0.18 + aSeed * 0.14));
-    vColor = mix(vec3(0.5, 0.06, 0.01), vec3(1.0, 0.55, 0.18), temp);
-    vAlpha = step(0.0, uFxTime - delay) * life * 0.5 * smoothstep(0.98, 1.05, length(p));
+    float life = exp(-t * (0.13 + aSeed * 0.11));
+    float size = aSize * (0.38 + t * 0.56);
+    gl_PointSize = min(76.0 * uPixelRatio, size * uPixelRatio * (125.0 / dist) * (0.4 + 0.6 * clamp(life, 0.0, 1.0)));
+    float temp = exp(-t * (0.16 + aSeed * 0.14));
+    vec3 cool = vec3(0.09, 0.085, 0.08);
+    vec3 hot = vec3(0.8, 0.2, 0.03);
+    vColor = mix(cool, hot, clamp(temp * 1.5 + 0.05, 0.0, 1.0));
+    vAlpha = step(0.0, uFxTime - delay) * life * (0.06 + 0.11 * temp) * smoothstep(0.98, 1.05, length(p));
+    vSeed = aSeed;
     if (vAlpha <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   }
 `;
@@ -318,47 +424,65 @@ const MF_PLUME_VERT = /* glsl */ `
 const MF_PLUME_FRAG = /* glsl */ `
   varying vec3 vColor;
   varying float vAlpha;
+  varying float vSeed;
+  ${GLSL_NOISE}
   void main() {
     vec2 c = gl_PointCoord - 0.5;
     float d = length(c);
-    if (d > 0.5) discard;
-    float soft = smoothstep(0.5, 0.0, d);
-    float core = smoothstep(0.28, 0.0, d);
-    gl_FragColor = vec4(vColor * (0.45 * soft + 0.9 * core), (soft * 0.55 + core * 0.45) * vAlpha);
+    float n = vnoise(vec3(c * 6.0, vSeed * 23.7));
+    float edge = 0.34 + 0.14 * n;
+    if (d > edge) discard;
+    float soft = smoothstep(edge, 0.02, d);
+    float core = smoothstep(edge * 0.6, 0.0, d) * n;
+    vec3 col = vColor * (0.72 + 0.4 * core);
+    gl_FragColor = vec4(col, soft * vAlpha * (0.65 + 0.35 * n));
   }
 `;
 
-// Warm debris disk: impact ejecta orbiting Earth after the collision.
+// Warm Keplerian debris disk: instanced tangent-aligned streaks with differential rotation.
 const MF_RING_VERT = /* glsl */ `
+  attribute vec3 aBase;
   attribute float aSize;
   attribute float aSeed;
   uniform float uRingTime;
   uniform float uRingAlpha;
-  uniform float uPixelRatio;
+  uniform mat3 uDiskTilt;
   varying vec3 vColor;
   varying float vAlpha;
+  varying vec2 vUv;
   void main() {
-    float rad = length(vec3(position.x, 0.0, position.z));
-    float a = uRingTime * (0.28 / (0.45 + 0.35 * rad));
-    vec3 p = vec3(position.x * cos(a) - position.z * sin(a), position.y, position.x * sin(a) + position.z * cos(a));
-    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    float r = max(length(aBase.xz), 0.2);
+    float a = uRingTime * (0.9 / pow(r, 1.5));
+    float ca = cos(a);
+    float sa = sin(a);
+    vec3 pb = vec3(aBase.x * ca - aBase.z * sa, aBase.y, aBase.x * sa + aBase.z * ca);
+    vec3 pLocal = uDiskTilt * pb;
+    vec3 tangent = normalize(uDiskTilt * vec3(-pb.z, 0.0, pb.x));
+    vec3 normalW = normalize(uDiskTilt * vec3(0.0, 1.0, 0.0));
+    vec3 pos = pLocal + tangent * (position.x * aSize * 0.11) + normalW * (position.y * aSize * 0.034);
+    vec4 mv = modelViewMatrix * vec4(pos, 1.0);
     gl_Position = projectionMatrix * mv;
-    float dist = max(-mv.z, 0.1);
-    gl_PointSize = aSize * uPixelRatio * (85.0 / dist);
-    vColor = mix(vec3(0.5, 0.32, 0.24), vec3(1.0, 0.4, 0.1), aSeed);
-    vAlpha = uRingAlpha * (0.35 + 0.65 * aSeed);
+    float rt = smoothstep(1.55, 4.45, r);
+    float coolT = clamp(exp(-uRingTime * 0.012), 0.0, 1.0);
+    vec3 hot = vec3(0.95, 0.48, 0.2);
+    vec3 dust = vec3(0.26, 0.2, 0.15);
+    vec3 c = mix(hot, dust, rt);
+    vColor = mix(vec3(0.2, 0.15, 0.11), c * (0.7 + 0.3 * coolT), 0.35 + 0.65 * coolT);
+    vAlpha = uRingAlpha * (0.008 + 0.075 * smoothstep(0.3, 1.0, aSeed));
+    vUv = position.xy;
   }
 `;
 
 const MF_RING_FRAG = /* glsl */ `
   varying vec3 vColor;
   varying float vAlpha;
+  varying vec2 vUv;
   void main() {
-    vec2 c = gl_PointCoord - 0.5;
-    float d = length(c);
-    if (d > 0.5) discard;
-    float soft = smoothstep(0.5, 0.0, d);
-    gl_FragColor = vec4(vColor * (0.55 * soft + 0.6 * soft * soft), vAlpha * soft);
+    float d = length(vUv);
+    if (d > 1.0) discard;
+    float soft = pow(1.0 - d, 2.2);
+    float core = exp(-d * d * 3.0);
+    gl_FragColor = vec4(vColor * (0.45 * soft + 0.55 * core), vAlpha * soft);
   }
 `;
 
@@ -447,11 +571,33 @@ export interface SceneOptions {
 
 const ORBIT_SAMPLES = 240;
 const MF_EJECTA_COUNT = 26000;
-const MF_PLUME_COUNT = 1500;
-const MF_RING_COUNT = 7000;
-const MF_ROCK_COUNT = 140;
-const MF_MOON_CHUNKS = 30;
+const MF_PLUME_COUNT = 1400;
+const MF_RING_COUNT = 9000;
+const MF_ROCK_COUNT = 96;
+const MF_MOON_CHUNKS = 18;
 const MOON_TRUE_SCALE = 0.2727 / 0.7;
+
+// Noise-displaced icosahedron for dark, matte crust/Moon debris chunks.
+function makeRockGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.IcosahedronGeometry(1, 2);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  let seed = 0x51ed270b;
+  const noise = new SimplexNoise({
+    random: () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+      return (seed >>> 0) / 4294967296;
+    },
+  });
+  const v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i).normalize();
+    const n = noise.noise3d(v.x * 1.7 + 3.7, v.y * 1.7, v.z * 1.7) + 0.5 * noise.noise3d(v.x * 3.4, v.y * 3.4 + 3.7, v.z * 3.4);
+    const r = 1 + 0.24 * n;
+    pos.setXYZ(i, v.x * r, v.y * r, v.z * r);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
 
 export class OrbitwatchScene {
   readonly renderer: THREE.WebGLRenderer;
@@ -489,10 +635,17 @@ export class OrbitwatchScene {
   private readonly moonMesh: THREE.Mesh;
   private readonly moonMat: THREE.ShaderMaterial;
   private readonly mfRocks: THREE.InstancedMesh;
+  private readonly mfRockMat: THREE.MeshStandardMaterial;
   private readonly mfRockSeeds: Float32Array;
   private readonly mfChunkOrigin: Float32Array;
   private readonly mfChunkVel: Float32Array;
   private readonly mfChunkGrav: Float32Array;
+  private readonly mfChunkDeath: Float32Array;
+  private readonly _moonX = new THREE.Vector3();
+  private readonly _moonY = new THREE.Vector3();
+  private readonly _moonZ = new THREE.Vector3();
+  private readonly _moonBasis = new THREE.Matrix4();
+  private mfReducedMotion = false;
   private readonly mfSunLight: THREE.DirectionalLight;
   private readonly _rockMat = new THREE.Matrix4();
   private readonly _rockPos = new THREE.Vector3();
@@ -512,7 +665,7 @@ export class OrbitwatchScene {
   private readonly mfPlumeSizeAttr: THREE.BufferAttribute;
   private readonly mfPlumeSeedAttr: THREE.BufferAttribute;
   private readonly mfRingMat: THREE.ShaderMaterial;
-  private readonly mfRing: THREE.Points;
+  private readonly mfRing: THREE.Mesh;
   private readonly atmoMat: THREE.ShaderMaterial;
   private readonly earthMat: THREE.ShaderMaterial;
   private readonly cloudsMat: THREE.ShaderMaterial;
@@ -545,10 +698,11 @@ export class OrbitwatchScene {
 
   constructor(opts: SceneOptions) {
     this.count = opts.count;
+    const coarsePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
     this.renderer = new THREE.WebGLRenderer({ canvas: opts.canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, coarsePointer ? 1.5 : 2));
+    this.renderer.toneMapping = THREE.AgXToneMapping;
+    this.renderer.toneMappingExposure = 0.95;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene.background = new THREE.Color(0x02040a);
@@ -571,24 +725,27 @@ export class OrbitwatchScene {
     manager.onProgress = (_url, loaded, total) => opts.onTextureProgress?.(total ? loaded / total : 0);
     const texLoader = new THREE.TextureLoader(manager);
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    const loadTex = (file: string, srgb: boolean): THREE.Texture => {
+    const loadTex = (file: string, srgb: boolean, aniso = maxAniso): THREE.Texture => {
       const tex = texLoader.load(`${opts.assetBase}textures/${file}`);
       tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-      tex.anisotropy = maxAniso;
+      tex.anisotropy = aniso;
       tex.wrapS = THREE.ClampToEdgeWrapping;
       tex.wrapT = THREE.ClampToEdgeWrapping;
       return tex;
     };
-    const dayMap = loadTex('earth_atmos_2048.jpg', true);
-    const nightMap = loadTex('earth_lights_2048.png', true);
-    const specMap = loadTex('earth_specular_2048.jpg', false);
-    const cloudsMap = loadTex('earth_clouds_1024.png', false);
+    // HD WebP textures (~6 MB deploy) for desktop; keep 2K originals on coarse pointers to bound VRAM.
+    const useHd = !coarsePointer;
+    const anisoHd = Math.min(8, maxAniso);
+    const dayMap = useHd ? loadTex('hd/earth_day_4096.webp', true, anisoHd) : loadTex('earth_atmos_2048.jpg', true);
+    const nightMap = useHd ? loadTex('hd/earth_night_4096.webp', true, anisoHd) : loadTex('earth_lights_2048.png', true);
+    const specMap = useHd ? loadTex('hd/earth_specular_2048.webp', false, anisoHd) : loadTex('earth_specular_2048.jpg', false);
+    const cloudsMap = useHd ? loadTex('hd/earth_clouds_4096.webp', false, anisoHd) : loadTex('earth_clouds_1024.png', false);
     this.texturesReady = new Promise((resolve) => {
       manager.onLoad = () => resolve();
     });
 
     // --- Earth + clouds + atmosphere ---
-    const moonMap = loadTex('moon_1024.jpg', true);
+    const moonMap = useHd ? loadTex('hd/moon_color_4096.webp', true, anisoHd) : loadTex('moon_1024.jpg', true);
     this.scene.add(this.earthGroup);
     this.earthMat = new THREE.ShaderMaterial({
       vertexShader: EARTH_VERT,
@@ -657,20 +814,31 @@ export class OrbitwatchScene {
     this.scene.add(this.moonMesh);
 
     // Impact crust/Moon debris chunks (spawned only at contact, not before).
+    // Real impact ejecta is melt-dominated; solid blocks are sparse, dark and mostly cool.
     const rockCount = MF_ROCK_COUNT;
-    const rockMat = new THREE.MeshLambertMaterial({ map: moonMap, color: 0xc8ab92, emissive: 0xff3a08, emissiveIntensity: 0.22, flatShading: true });
-    this.mfRocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), rockMat, rockCount);
+    this.mfRockMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.95,
+      metalness: 0.0,
+      flatShading: true,
+      emissive: 0x2b160d,
+      emissiveIntensity: 1.2,
+    });
+    this.mfRocks = new THREE.InstancedMesh(makeRockGeometry(), this.mfRockMat, rockCount);
+    this.mfRocks.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mfRocks.visible = false;
     this.mfRocks.frustumCulled = false;
     this.mfChunkOrigin = new Float32Array(rockCount * 3);
     this.mfChunkVel = new Float32Array(rockCount * 3);
     this.mfChunkGrav = new Float32Array(rockCount);
+    this.mfChunkDeath = new Float32Array(rockCount);
     this.mfRockSeeds = new Float32Array(rockCount * 8);
     let rockSeed = 0x1b873593;
     const nextRock = (): number => {
       rockSeed = (Math.imul(rockSeed, 1664525) + 1013904223) | 0;
       return (rockSeed >>> 0) / 4294967296;
     };
+    const rockTint = new THREE.Color();
     for (let i = 0; i < rockCount; i++) {
       const u = nextRock() * 2 - 1;
       const a = nextRock() * Math.PI * 2;
@@ -679,12 +847,17 @@ export class OrbitwatchScene {
       this.mfRockSeeds[o] = Math.cos(a) * rr;
       this.mfRockSeeds[o + 1] = u;
       this.mfRockSeeds[o + 2] = Math.sin(a) * rr;
-      this.mfRockSeeds[o + 3] = i < MF_MOON_CHUNKS ? 0.018 + nextRock() * 0.045 : 0.026 + nextRock() * 0.062;
+      this.mfRockSeeds[o + 3] = i < MF_MOON_CHUNKS ? 0.009 + nextRock() * 0.02 : 0.01 + nextRock() * 0.024;
       this.mfRockSeeds[o + 4] = nextRock() * 2 - 1;
       this.mfRockSeeds[o + 5] = nextRock() * 2 - 1;
       this.mfRockSeeds[o + 6] = nextRock() * 2 - 1;
+      const shade = 0.34 + nextRock() * 0.28;
+      const warm = i < MF_MOON_CHUNKS ? 1.04 : 0.98;
+      rockTint.setRGB(shade * 1.0 * warm, shade * 0.95, shade * 0.9);
+      this.mfRocks.setColorAt(i, rockTint);
       this.mfRockSeeds[o + 7] = nextRock();
     }
+    if (this.mfRocks.instanceColor) this.mfRocks.instanceColor.needsUpdate = true;
     this.scene.add(this.mfRocks);
     this.mfSunLight = new THREE.DirectionalLight(0xfff4e6, 1.8);
     this.mfSunLight.position.copy(this.sunDir).multiplyScalar(8);
@@ -713,7 +886,7 @@ export class OrbitwatchScene {
         uPixelRatio: { value: this.renderer.getPixelRatio() },
       },
       transparent: true,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
       depthWrite: false,
     });
     this.mfPlume = new THREE.Points(this.mfPlumeGeo, this.mfPlumeMat);
@@ -721,8 +894,8 @@ export class OrbitwatchScene {
     this.mfPlume.visible = false;
     this.moonfallGroup.add(this.mfPlume);
 
-    // Post-impact warm ejecta disk.
-    const ringPos = new Float32Array(MF_RING_COUNT * 3);
+    // Post-impact warm ejecta disk: instanced Keplerian streaks (one draw call).
+    const ringBase = new Float32Array(MF_RING_COUNT * 3);
     const ringSize = new Float32Array(MF_RING_COUNT);
     const ringSeed = new Float32Array(MF_RING_COUNT);
     let ringState = 0x7f4a7c15;
@@ -731,36 +904,39 @@ export class OrbitwatchScene {
       return (ringState >>> 0) / 4294967296;
     };
     const tilt = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(0.42, 0.3, 0.18));
-    const rv = new THREE.Vector3();
     for (let i = 0; i < MF_RING_COUNT; i++) {
-      const radius = 1.65 + Math.pow(nextRing(), 0.72) * 2.85;
+      let radius = 1.55 + Math.pow(nextRing(), 0.72) * 2.95;
+      if (Math.abs(radius - 2.25) < 0.09 || Math.abs(radius - 3.35) < 0.12) radius += 0.24;
       const angle = nextRing() * Math.PI * 2;
-      const y = (nextRing() + nextRing() + nextRing() - 1.5) * (0.04 + radius * 0.035);
-      rv.set(Math.cos(angle) * radius, y, Math.sin(angle) * radius).applyMatrix4(tilt);
+      const y = (nextRing() + nextRing() + nextRing() - 1.5) * (0.025 + radius * 0.026);
       const o = i * 3;
-      ringPos[o] = rv.x;
-      ringPos[o + 1] = rv.y;
-      ringPos[o + 2] = rv.z;
-      ringSize[i] = 0.7 + nextRing() * 2.0;
+      ringBase[o] = Math.cos(angle) * radius;
+      ringBase[o + 1] = y;
+      ringBase[o + 2] = Math.sin(angle) * radius;
+      ringSize[i] = 0.55 + nextRing() * 2.2;
       ringSeed[i] = nextRing();
     }
-    const ringGeo = new THREE.BufferGeometry();
-    ringGeo.setAttribute('position', new THREE.BufferAttribute(ringPos, 3));
-    ringGeo.setAttribute('aSize', new THREE.BufferAttribute(ringSize, 1));
-    ringGeo.setAttribute('aSeed', new THREE.BufferAttribute(ringSeed, 1));
+    const ringGeo = new THREE.InstancedBufferGeometry();
+    ringGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
+    ringGeo.setIndex([0, 1, 2, 0, 2, 3]);
+    ringGeo.setAttribute('aBase', new THREE.InstancedBufferAttribute(ringBase, 3));
+    ringGeo.setAttribute('aSize', new THREE.InstancedBufferAttribute(ringSize, 1));
+    ringGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(ringSeed, 1));
+    ringGeo.instanceCount = MF_RING_COUNT;
     this.mfRingMat = new THREE.ShaderMaterial({
       vertexShader: MF_RING_VERT,
       fragmentShader: MF_RING_FRAG,
       uniforms: {
         uRingTime: { value: 0 },
         uRingAlpha: { value: 0 },
-        uPixelRatio: { value: this.renderer.getPixelRatio() },
+        uDiskTilt: { value: new THREE.Matrix3().setFromMatrix4(tilt) },
       },
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      side: THREE.DoubleSide,
     });
-    this.mfRing = new THREE.Points(ringGeo, this.mfRingMat);
+    this.mfRing = new THREE.Mesh(ringGeo, this.mfRingMat);
     this.mfRing.frustumCulled = false;
     this.mfRing.visible = false;
     this.moonfallGroup.add(this.mfRing);
@@ -899,10 +1075,11 @@ export class OrbitwatchScene {
     // --- Moonfall impact visuals (hidden until contact) ---
     this.moonfallGroup.visible = false;
     this.mfFlash = new THREE.Sprite(
-      new THREE.SpriteMaterial({ map: dotTex, color: new THREE.Color('#ffd9a0'), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, depthTest: false, opacity: 0 }),
+      new THREE.SpriteMaterial({ map: dotTex, color: new THREE.Color(1.3, 1.2, 1.05), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, depthTest: false, opacity: 0 }),
     );
     this.mfFlash.visible = false;
     this.moonfallGroup.add(this.mfFlash);
+    // Kept allocated for API compatibility; the vacuum has no clean shock ring (surface wave is in shaders).
     this.mfShock = new THREE.Sprite(
       new THREE.SpriteMaterial({ map: ringTex, color: new THREE.Color('#ff8a4a'), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, depthTest: false, opacity: 0 }),
     );
@@ -943,10 +1120,10 @@ export class OrbitwatchScene {
     this.moonfallGroup.add(this.mfEjecta);
     this.scene.add(this.moonfallGroup);
 
-    // --- Post-processing ---
+    // --- Post-processing (only used while Moonfall is active) ---
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.42, 0.55, 0.8));
+    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.42, 1.05));
     this.composer.addPass(new OutputPass());
 
     this.resize();
@@ -1005,7 +1182,6 @@ export class OrbitwatchScene {
     satMat.uniforms.uPixelRatio.value = ratio;
     this.mfEjectaMat.uniforms.uPixelRatio.value = ratio;
     this.mfPlumeMat.uniforms.uPixelRatio.value = ratio;
-    this.mfRingMat.uniforms.uPixelRatio.value = ratio;
   }
 
   setSky(gmst: number, sunScene: [number, number, number]): void {
@@ -1090,6 +1266,15 @@ export class OrbitwatchScene {
     this.moonMesh.position.set(x, y, z);
   }
 
+  setMoonfallReducedMotion(on: boolean): void {
+    this.mfReducedMotion = on;
+    if (on) {
+      this.camera.position.sub(this.mfShakeVec);
+      this.mfShakeVec.set(0, 0, 0);
+      this.mfShakeAmp = 0;
+    }
+  }
+
   setMoonfallActive(on: boolean): void {
     this.moonfallActive = on;
     this.points.visible = !on;
@@ -1107,6 +1292,7 @@ export class OrbitwatchScene {
       this.observerMarker.visible = true;
       this.moonMesh.visible = this.sandboxActive;
       this.moonMesh.scale.setScalar(1);
+      this.moonMesh.quaternion.identity();
       this.cloudsMesh.rotation.y = this.elapsed * 0.0035;
       this.resetMoonfallFx();
     }
@@ -1117,10 +1303,20 @@ export class OrbitwatchScene {
     this.moonMesh.position.set(x, y, z);
     this.moonMesh.visible = this.moonfallActive && visible;
     this.moonMesh.scale.setScalar(MOON_TRUE_SCALE);
-    this.moonMat.uniforms.uRoche.value = Math.max(0, Math.min(1, (p - 0.08) / 0.92));
-    const len = Math.hypot(x, y, z) || 1;
-    this.moonMat.uniforms.uTidalAxis.value.set(-x / len, -y / len, -z / len);
-    this.moonMat.uniforms.uStretch.value = p * p * 0.22;
+    // Tidal locking: local +x (texture near side, u=0.5) points at Earth; local +y stays north.
+    const len = Math.hypot(x, y, z);
+    if (len > 1e-6) {
+      this._moonX.set(-x / len, -y / len, -z / len);
+      this._moonY.set(0, 1, 0).addScaledVector(this._moonX, -this._moonX.y);
+      if (this._moonY.lengthSq() < 1e-5) this._moonY.set(0, 0, 1).addScaledVector(this._moonX, -this._moonX.z);
+      this._moonY.normalize();
+      this._moonZ.crossVectors(this._moonX, this._moonY).normalize();
+      this._moonBasis.makeBasis(this._moonX, this._moonY, this._moonZ);
+      this.moonMesh.quaternion.setFromRotationMatrix(this._moonBasis);
+    }
+    this.moonMat.uniforms.uRoche.value = Math.max(0, Math.min(1, (p - 0.06) / 0.94));
+    this.moonMat.uniforms.uTidalAxis.value.set(1, 0, 0);
+    this.moonMat.uniforms.uStretch.value = p * p * 0.26;
   }
 
   setMoonfallTide(moonX: number, moonY: number, moonZ: number, amp: number): void {
@@ -1153,15 +1349,21 @@ export class OrbitwatchScene {
     this.cloudsMat.uniforms.uTideAmp.value = 0;
     this.moonMat.uniforms.uRoche.value = 0;
     this.moonMat.uniforms.uStretch.value = 0;
+    this.mfRockMat.emissiveIntensity = 0;
     this.mfRocks.visible = false;
     this.moonfallGroup.visible = false;
     this.mfFlash.visible = false;
+    this.mfFlash.material.opacity = 0;
     this.mfShock.visible = false;
+    this.mfShock.material.opacity = 0;
     this.mfEjecta.visible = false;
     this.mfEjectaGeo.setDrawRange(0, 0);
+    this.mfEjectaMat.uniforms.uFxTime.value = 0;
     this.mfPlume.visible = false;
     this.mfPlumeGeo.setDrawRange(0, 0);
+    this.mfPlumeMat.uniforms.uFxTime.value = 0;
     this.mfRing.visible = false;
+    this.mfRingMat.uniforms.uRingTime.value = 0;
     this.mfRingMat.uniforms.uRingAlpha.value = 0;
     this.mfShakeAmp = 0;
   }
@@ -1178,10 +1380,13 @@ export class OrbitwatchScene {
     const lx = nx * c - nz * s;
     const ly = ny;
     const lz = nx * s + nz * c;
-    for (const mat of [this.earthMat, this.cloudsMat, this.atmoMat]) {
+    for (const mat of [this.earthMat, this.cloudsMat]) {
       mat.uniforms.uImpactAxis.value.set(lx, ly, lz);
       mat.uniforms.uImpactFx.value = 0;
     }
+    // Atmosphere shell is not parented to earthGroup, so it takes the world-space axis.
+    this.atmoMat.uniforms.uImpactAxis.value.set(nx, ny, nz);
+    this.atmoMat.uniforms.uImpactFx.value = 0;
     this.spawnMoonfallEjecta(nx, ny, nz);
     this.spawnMoonfallPlume(nx, ny, nz);
     this.spawnMoonfallChunks(nx, ny, nz);
@@ -1191,17 +1396,16 @@ export class OrbitwatchScene {
     this.mfPlume.visible = true;
     this.mfPlumeMat.uniforms.uFxTime.value = 0;
     this.mfRing.visible = false;
+    this.mfRingMat.uniforms.uRingTime.value = 0;
     this.mfRingMat.uniforms.uRingAlpha.value = 0;
     this.mfRocks.visible = true;
+    this.mfRockMat.emissiveIntensity = 0.9;
     this.mfFlash.visible = true;
     this.mfFlash.position.set(nx * 1.03, ny * 1.03, nz * 1.03);
     this.mfFlash.material.opacity = 1;
     this.mfFlash.scale.set(1.1, 1.1, 1);
-    this.mfShock.visible = true;
-    this.mfShock.position.set(nx * 1.02, ny * 1.02, nz * 1.02);
-    this.mfShock.material.opacity = 0.95;
-    this.mfShock.scale.set(0.5, 0.5, 1);
-    this.mfShakeAmp = 0.3;
+    this.mfShock.visible = false;
+    this.mfShakeAmp = 0.24;
   }
 
   updateMoonfallFx(t: number): void {
@@ -1211,23 +1415,20 @@ export class OrbitwatchScene {
     this.atmoMat.uniforms.uImpactFx.value = t;
     this.mfEjectaMat.uniforms.uFxTime.value = t;
     this.mfPlumeMat.uniforms.uFxTime.value = t;
-    const fade = Math.exp(-t * 3.0);
+    const fade = Math.exp(-t * 3.4);
     this.mfFlash.material.opacity = Math.max(0, fade);
-    const fs = 0.45 + t * 1.5;
+    const fs = 0.35 + t * 0.55;
     this.mfFlash.scale.set(fs, fs, 1);
-    this.mfFlash.visible = t < 2.4 && fade > 0.01;
-    const ringA = Math.exp(-t * 0.62) * Math.min(1, t * 5);
-    this.mfShock.material.opacity = Math.max(0, ringA * 0.42);
-    const rs = 0.35 + t * 1.15;
-    this.mfShock.scale.set(rs, rs, 1);
-    this.mfShock.visible = t < 8 && ringA > 0.01;
+    this.mfFlash.visible = t < 1.6 && fade > 0.01;
+    this.mfShock.visible = false;
     this.mfEjecta.visible = t < 42;
     this.mfPlume.visible = t < 32;
-    const ringRamp = Math.min(1, Math.max(0, (t - 0.6) / 3.0));
+    const ringRamp = Math.min(1, Math.max(0, (t - 2.2) / 5.0));
     const ringFade = 1 - Math.min(1, Math.max(0, (t - 42) / 30));
     this.mfRingMat.uniforms.uRingTime.value = t;
-    this.mfRingMat.uniforms.uRingAlpha.value = ringRamp * (0.5 + 0.25 * Math.exp(-t * 0.035)) * ringFade;
+    this.mfRingMat.uniforms.uRingAlpha.value = ringRamp * (0.68 + 0.34 * Math.exp(-t * 0.03)) * ringFade;
     this.mfRing.visible = ringRamp > 0 && ringFade > 0.01;
+    this.mfRockMat.emissiveIntensity = 0.6 * Math.exp(-t * 0.1) + 0.25;
     this.updateMfChunks(t);
   }
 
@@ -1240,6 +1441,11 @@ export class OrbitwatchScene {
     const count = this.mfRockSeeds.length / 8;
     const shrink = 1 - Math.min(1, Math.max(0, (t - 24) / 10)) * 0.68;
     for (let i = 0; i < count; i++) {
+      if (t > this.mfChunkDeath[i]) {
+        this._rockMat.makeScale(0, 0, 0);
+        this.mfRocks.setMatrixAt(i, this._rockMat);
+        continue;
+      }
       const o8 = i * 8;
       const o3 = i * 3;
       const ox = this.mfChunkOrigin[o3];
@@ -1255,8 +1461,7 @@ export class OrbitwatchScene {
       const py = oy + vy * t - oy * pull;
       const pz = oz + vz * t - oz * pull;
       if (px * px + py * py + pz * pz < 0.86 * 0.86) {
-        this._rockScale.set(0, 0, 0);
-        this._rockMat.compose(this._rockPos.set(px, py, pz), this._rockQuat.identity(), this._rockScale);
+        this._rockMat.makeScale(0, 0, 0);
         this.mfRocks.setMatrixAt(i, this._rockMat);
         continue;
       }
@@ -1406,6 +1611,11 @@ export class OrbitwatchScene {
       this.mfChunkOrigin[o] = ox;
       this.mfChunkOrigin[o + 1] = oy;
       this.mfChunkOrigin[o + 2] = oz;
+      const r0 = Math.hypot(ox, oy, oz) || 1;
+      const vr = (this.mfChunkVel[o] * ox + this.mfChunkVel[o + 1] * oy + this.mfChunkVel[o + 2] * oz) / r0;
+      const g = this.mfChunkGrav[i];
+      // Ballistic arc returns to its launch radius at t = 2*vr/g; chunks never tunnel the crust.
+      this.mfChunkDeath[i] = vr > 0 && g > 1e-6 ? (2 * vr) / g : 0;
     }
   }
 
@@ -1696,9 +1906,11 @@ export class OrbitwatchScene {
       this.sandboxFlash.material.opacity = this.flashLife;
       this.sandboxFlash.visible = this.flashLife > 0;
     }
-    this.camera.position.sub(this.mfShakeVec);
+    if (!this.mfReducedMotion) {
+      this.camera.position.sub(this.mfShakeVec);
+    }
     this.controls.update();
-    if (this.mfShakeAmp > 0.0005) {
+    if (!this.mfReducedMotion && this.mfShakeAmp > 0.0005) {
       const t = this.elapsed;
       const a = this.mfShakeAmp;
       this.mfShakeVec.set(
@@ -1712,6 +1924,7 @@ export class OrbitwatchScene {
       this.mfShakeAmp = 0;
       this.mfShakeVec.set(0, 0, 0);
     }
-    this.composer.render();
+    if (this.moonfallActive) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
   }
 }
