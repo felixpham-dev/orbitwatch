@@ -23,11 +23,11 @@
     "file": "earth_clouds_4096.webp",
     "width": 4096,
     "height": 2048,
-    "bytes": 2467072,
+    "bytes": 5340456,
     "sourceUrl": "https://www.solarsystemscope.com/textures/download/8k_earth_clouds.jpg",
     "license": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
-    "credit": "Solar System Scope - Solar Textures (https://www.solarsystemscope.com/textures/); based on NASA elevation and imagery data",
-    "modified": "Resized 8192x4096 to 4096x2048; JPEG converted to WebP quality 88."
+    "credit": "Solar System Scope - Solar Textures (https://www.solarsystemscope.com/textures/); based on NASA elevation and imagery data; alpha-channel packing for rendering",
+    "modified": "Resized 8192x4096 to 4096x2048; JPEG converted to RGBA WebP with cloud luminance stored in the alpha channel and RGB set to white, so the shader samples cloud density from alpha."
   },
   {
     "file": "earth_specular_2048.webp",

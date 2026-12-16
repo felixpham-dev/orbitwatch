@@ -23,7 +23,7 @@ OrbitWatch includes an optional HD planetary texture set under `public/textures/
 - **Creator:** Solar System Scope — Solar Textures (textures based on NASA elevation and imagery data)
 - **Source:** https://www.solarsystemscope.com/textures/download/8k_earth_clouds.jpg (pack page: https://www.solarsystemscope.com/textures/)
 - **License:** Creative Commons Attribution 4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
-- **Modifications:** Resized from 8192×4096 to 4096×2048; JPEG converted to WebP (quality 88).
+- **Modifications:** Resized from 8192×4096 to 4096×2048; JPEG converted to RGBA WebP with cloud luminance stored in the alpha channel (RGB set to white) so the shader samples cloud density from alpha.
 
 ### `earth_specular_2048.webp`
 - **Title:** Earth specular map (`2k_earth_specular_map.tif`), Solar Textures pack
