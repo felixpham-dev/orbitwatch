@@ -53,6 +53,16 @@ OrbitWatch includes an optional HD planetary texture set under `public/textures/
 - **License:** Public domain (NASA LOLA source data, U.S. Government work); the derived normal map is provided under the same terms.
 - **Modifications:** Resampled the 5760×2880 LOLA 16 pixels-per-degree DEM to 4096×2048; computed spherical finite-difference normals with 2× vertical exaggeration and a polar slope clamp; downsampled the resulting normal map to 2048×1024; encoded as tangent-space RGB WebP (quality 90).
 
+## Moonfall Ground-POV Land Mask
+
+`src/moonfall/landMask.ts` embeds a 1° land/water bitmask (360 columns × 180 rows) rasterised offline from Natural Earth 1:50m land polygons. It is used only to snap the fixed Moonfall ground-POV vantage to the nearest land cell (and to keep land-impact points exact); it is not a survey boundary.
+
+- **Dataset:** Natural Earth 1:50m land (`ne_50m_land.geojson`)
+- **Creator:** Natural Earth (naturalearthdata.com)
+- **Source:** https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_50m_land.geojson
+- **License:** Public domain (Natural Earth terms of use: https://www.naturalearthdata.com/about/terms-of-use/)
+- **Modifications:** Rasterised to a 360×180 majority-land bit grid, encoded as base64 bits (LSB-first row-major north to south).
+
 ## Libraries
 
 - **three.js** 0.187.0 — MIT License — https://threejs.org/ (source: https://github.com/mrdoob/three.js). Copyright © 2010-2026 three.js authors.

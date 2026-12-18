@@ -7,8 +7,8 @@ import { propagate, type State, type Vec3 } from '../sandbox/physics.ts';
 const GM_EARTH = 398600.435507;
 const GM_MOON = 4902.800118;
 export const MU_EM = GM_EARTH + GM_MOON;
-const R_EARTH_KM = 6371.0088;
-const R_MOON_KM = 1737.4;
+export const R_EARTH_KM = 6371.0088;
+export const R_MOON_KM = 1737.4;
 export const R_CONTACT_KM = R_EARTH_KM + R_MOON_KM;
 
 // Fluid Roche limit for the Moon around Earth; a rigid Moon's idealization is much closer (~9,500 km).

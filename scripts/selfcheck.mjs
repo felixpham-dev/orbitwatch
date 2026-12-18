@@ -44,6 +44,8 @@ import {
   DEFAULT_IMPACT_ANGLE_DEG,
   MU_EM,
   R_CONTACT_KM,
+  R_EARTH_KM,
+  R_MOON_KM,
   ROCHE_LIMIT_KM,
   ROCHE_RIGID_KM,
   TIDE_LOVE_H2,
@@ -52,11 +54,18 @@ import {
   equilibriumTideM,
   formatMassTnt,
   gastRad,
+  impactLatLon,
   moonfallStateAt,
   realMoonState,
   tideResponseM,
   visualTideAmp,
 } from '../src/moonfall/sim.ts';
+import {
+  isLandAt,
+  latLonToEciDir,
+  moonAngularDiameterDeg,
+  pickMoonfallPovObserver,
+} from '../src/moonfall/pov.ts';
 import { estimateSatMassKg } from '../src/skyfall/mass.ts';
 import {
   brakeToPerigee,
@@ -585,6 +594,58 @@ ok(snap.sats.length > 5_000, `catalog has satellites (${snap.sats.length})`);
   }
   const mt = formatMassTnt(sc.impactSpeedKmS);
   ok(mt > 1e12 && mt < 1e16, `impact energy is catastrophic scale (${mt.toExponential(1)} Mt TNT)`);
+
+  // Ground-POV observer: fixed land vantage (impact point on land, else nearest 1° land cell) + Moon angular size.
+  const landPov = pickMoonfallPovObserver(21.03, 105.85);
+  const seaPov = pickMoonfallPovObserver(0, -150);
+  const seaPov2 = pickMoonfallPovObserver(0, 210);
+  ok(
+    landPov.snapped === false && landPov.offsetKm === 0 &&
+    Math.abs(landPov.latDeg - 21.03) < 1e-9 && isLandAt(landPov.latDeg, landPov.lonDeg) &&
+    isLandAt(35.68, 139.69) && isLandAt(-33.87, 151.21) && isLandAt(40.71, -74) &&
+    !isLandAt(0, -150) && !isLandAt(0, -30) && !isLandAt(-60, 0),
+    'POV land mask: land point stays exact; known land/water cells classified',
+  );
+  ok(
+    seaPov.snapped === true && seaPov.offsetKm > 0 && Number.isFinite(seaPov.offsetKm) &&
+    isLandAt(seaPov.latDeg, seaPov.lonDeg) &&
+    seaPov.latDeg >= -90 && seaPov.latDeg <= 90 && seaPov.lonDeg >= -180 && seaPov.lonDeg <= 180 &&
+    JSON.stringify(seaPov) === JSON.stringify(seaPov2),
+    `POV ocean snap: nearest land cell deterministic and on land (${seaPov.latDeg.toFixed(1)}, ${seaPov.lonDeg.toFixed(1)} · ${Math.round(seaPov.offsetKm)} km)`,
+  );
+  {
+    let threw = false;
+    try { pickMoonfallPovObserver(Number.NaN, 0); } catch { threw = true; }
+    ok(threw, 'POV observer picker rejects non-finite impact coordinates');
+  }
+  {
+    const povObs = pickMoonfallPovObserver(sc.impactLatDeg, sc.impactLonDeg);
+    const onLand = isLandAt(sc.impactLatDeg, sc.impactLonDeg);
+    const gast = gastRad(sc.impactMs);
+    const odir = latLonToEciDir(povObs.latDeg, povObs.lonDeg, gast);
+    const obsPos = { x: odir.x * R_EARTH_KM, y: odir.y * R_EARTH_KM, z: odir.z * R_EARTH_KM };
+    const ll = impactLatLon(obsPos, gast);
+    const lonDiff = Math.abs((((ll.lonDeg - povObs.lonDeg + 540) % 360) - 180));
+    const d0 = Math.hypot(sc.realState.r.x - obsPos.x, sc.realState.r.y - obsPos.y, sc.realState.r.z - obsPos.z);
+    const dc = Math.hypot(sc.impactR.x - obsPos.x, sc.impactR.y - obsPos.y, sc.impactR.z - obsPos.z);
+    const a0 = moonAngularDiameterDeg(d0);
+    const ac = moonAngularDiameterDeg(dc);
+    ok(
+      (onLand ? !povObs.snapped && povObs.offsetKm === 0 : povObs.snapped && povObs.offsetKm > 0) &&
+      isLandAt(povObs.latDeg, povObs.lonDeg) &&
+      Math.abs(ll.latDeg - povObs.latDeg) < 1e-6 && lonDiff < 1e-6 &&
+      Math.abs(a0 - (2 * Math.asin(R_MOON_KM / d0) * 180) / Math.PI) < 1e-9 &&
+      a0 > 0.45 && a0 < 0.6 && dc >= R_MOON_KM - 1e-6 && ac > 20 && ac <= 180 && ac > a0 * 20,
+      `POV scenario vantage on land + Moon angular growth (${a0.toFixed(2)}° → ${ac.toFixed(1)}°, ${Math.round(povObs.offsetKm)} km offset)`,
+    );
+  }
+  ok(
+    moonAngularDiameterDeg(384400) > 0.5 && moonAngularDiameterDeg(384400) < 0.54 &&
+    moonAngularDiameterDeg(200000) < moonAngularDiameterDeg(20000) &&
+    moonAngularDiameterDeg(10000) < 180 && moonAngularDiameterDeg(R_MOON_KM) === 180 &&
+    Number.isNaN(moonAngularDiameterDeg(Number.NaN)) && Number.isNaN(moonAngularDiameterDeg(-1)),
+    'POV Moon angular diameter monotonic in distance with 180° contact cap',
+  );
 }
 
 // 12. Skyfall (hypothetical brake-to-80km reentry): synthetic fixture, deterministic scenario math

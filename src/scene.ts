@@ -345,6 +345,101 @@ const MOON_FRAG = /* glsl */ `
   }
 `;
 
+// Ground-level POV for Moonfall: sky dome around the observer, dark horizon plane, shared Moon material.
+const POV_SKY_VERT = /* glsl */ `
+  varying vec3 vWorldPos;
+  void main() {
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const POV_SKY_FRAG = /* glsl */ `
+  uniform vec3 uUp;
+  uniform vec3 uSunDir;
+  uniform float uImpactFx;
+  varying vec3 vWorldPos;
+  void main() {
+    vec3 d = normalize(vWorldPos - cameraPosition);
+    vec3 up = normalize(uUp);
+    vec3 sun = normalize(uSunDir);
+    float alt = dot(d, up);
+    float sunAlt = dot(sun, up);
+    float day = smoothstep(-0.14, 0.12, sunAlt);
+    float tw = exp(-pow(sunAlt / 0.13, 2.0));
+    vec3 nightZen = vec3(0.0015, 0.0030, 0.0095);
+    vec3 nightHor = vec3(0.011, 0.019, 0.043);
+    vec3 dayZen = vec3(0.032, 0.105, 0.31);
+    vec3 dayHor = vec3(0.44, 0.63, 0.84);
+    vec3 zen = mix(nightZen, dayZen, day);
+    vec3 hor = mix(nightHor, dayHor, day);
+    vec3 col = mix(hor, zen, pow(clamp(max(alt, 0.0), 0.0, 1.0), 0.42));
+    vec3 flatD = d - up * alt;
+    vec3 flatS = sun - up * sunAlt;
+    float dl = length(flatD);
+    float sl = length(flatS);
+    float az = (dl > 1e-4 && sl > 1e-4) ? max(dot(flatD / dl, flatS / sl), 0.0) : 0.0;
+    float band = exp(-abs(alt) * 9.0);
+    col += vec3(1.0, 0.36, 0.10) * tw * band * (0.22 + 0.78 * pow(az, 3.0)) * 0.85;
+    float sunUp = max(dot(d, sun), 0.0);
+    col += vec3(1.0, 0.83, 0.58) * (pow(sunUp, 180.0) * 1.6 + pow(sunUp, 12.0) * 0.10) * day * step(0.0, alt) * step(0.0, sunAlt);
+    float below = smoothstep(0.004, -0.06, alt);
+    vec3 belowCol = mix(vec3(0.006, 0.007, 0.010), vec3(0.032, 0.037, 0.045), day);
+    col = mix(col, belowCol, below);
+    if (uImpactFx >= 0.0) {
+      float t = uImpactFx;
+      float hot = exp(-t * 0.11) * (0.62 + 0.38 * exp(-t * 1.1));
+      float lift = smoothstep(0.62, -0.08, alt);
+      col = mix(col, vec3(0.075, 0.030, 0.022), hot * (1.0 - lift) * 0.72);
+      col += vec3(1.0, 0.31, 0.055) * hot * (0.10 + 0.90 * lift) * 0.95;
+      col += vec3(1.0, 0.88, 0.68) * exp(-t * 2.4) * 0.9;
+    }
+    gl_FragColor = vec4(col, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+const POV_GROUND_VERT = /* glsl */ `
+  varying vec3 vWorldPos;
+  void main() {
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const POV_GROUND_FRAG = /* glsl */ `
+  uniform vec3 uUp;
+  uniform vec3 uSunDir;
+  uniform float uImpactFx;
+  varying vec3 vWorldPos;
+  void main() {
+    vec3 dir = normalize(vWorldPos - cameraPosition);
+    vec3 up = normalize(uUp);
+    vec3 sun = normalize(uSunDir);
+    float alt = dot(dir, up);
+    float sunAlt = dot(sun, up);
+    float day = smoothstep(-0.14, 0.12, sunAlt);
+    float tw = exp(-pow(sunAlt / 0.13, 2.0));
+    float nearHorizon = exp(-abs(alt) * 16.0);
+    vec3 base = mix(vec3(0.007, 0.008, 0.011), vec3(0.036, 0.042, 0.052), day);
+    vec3 haze = mix(vec3(0.012, 0.018, 0.032), vec3(0.20, 0.26, 0.35), day);
+    vec3 col = mix(base, haze, nearHorizon * 0.65);
+    col += vec3(1.0, 0.34, 0.09) * tw * nearHorizon * 0.35;
+    if (uImpactFx >= 0.0) {
+      float t = uImpactFx;
+      float hot = exp(-t * 0.11) * (0.62 + 0.38 * exp(-t * 1.1));
+      col = mix(col, vec3(1.0, 0.34, 0.06) * (0.6 + 0.5 * nearHorizon), clamp(hot * 0.95, 0.0, 0.95));
+      col += vec3(1.0, 0.85, 0.65) * exp(-t * 2.4) * 0.8;
+    }
+    gl_FragColor = vec4(col, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
 // Additive molten ejecta: CPU-seeded attributes in Earth scene coordinates, animated in the vertex shader.
 const MF_EJECTA_VERT = /* glsl */ `
   attribute vec3 aVel;
@@ -578,6 +673,14 @@ const MF_RING_COUNT = 9000;
 const MF_ROCK_COUNT = 96;
 const MF_MOON_CHUNKS = 18;
 const MOON_TRUE_SCALE = 0.2727 / 0.7;
+const POV_FOV = 62;
+const POV_NEAR = 0.00001;
+const POV_FAR = 1800;
+// Camera sits at the surface (r = 1) so it stays outside the Moon sphere until contact; the ground
+// plane is dropped slightly so rays to it never fall inside the near plane.
+const POV_GROUND_DROP = 0.00002;
+const POV_SKY_RADIUS = 800;
+const POV_GROUND_RADIUS = 700;
 
 // Noise-displaced icosahedron for dark, matte crust/Moon debris chunks.
 function makeRockGeometry(): THREE.BufferGeometry {
@@ -738,6 +841,29 @@ export class OrbitwatchScene {
   private sandboxActive = false;
   private mfShakeAmp = 0;
   private readonly mfShakeVec = new THREE.Vector3();
+  private moonfallPov = false;
+  private readonly povScene = new THREE.Scene();
+  private readonly povCamera = new THREE.PerspectiveCamera(POV_FOV, 1, POV_NEAR, POV_FAR);
+  private readonly povSkyMat: THREE.ShaderMaterial;
+  private readonly povGroundMat: THREE.ShaderMaterial;
+  private readonly povSky: THREE.Mesh;
+  private readonly povGround: THREE.Mesh;
+  private readonly povMoon: THREE.Mesh;
+  private readonly povMoonMat: THREE.ShaderMaterial;
+  private readonly povStars: THREE.Group;
+  private readonly povStarMats: THREE.PointsMaterial[];
+  private readonly povStarBase: number[];
+  private povFireFade = 1;
+  private readonly povUp = new THREE.Vector3(0, 1, 0);
+  private readonly povLookQuat = new THREE.Quaternion();
+  private readonly _povF = new THREE.Vector3();
+  private readonly _povRight = new THREE.Vector3();
+  private readonly _povPrevRight = new THREE.Vector3(1, 0, 0);
+  private readonly _povCamUp = new THREE.Vector3();
+  private readonly _povZ = new THREE.Vector3();
+  private readonly _povBasis = new THREE.Matrix4();
+  private readonly _povYAxis = new THREE.Vector3(0, 1, 0);
+  private readonly _povQuat = new THREE.Quaternion();
 
   private selectedIndex = -1;
   private elapsed = 0;
@@ -1181,6 +1307,56 @@ export class OrbitwatchScene {
     this.moonfallGroup.add(this.mfEjecta);
     this.scene.add(this.moonfallGroup);
 
+    // --- Ground-level Moonfall POV (separate lightweight scene; shares Moon material/texture) ---
+    this.povSkyMat = new THREE.ShaderMaterial({
+      vertexShader: POV_SKY_VERT,
+      fragmentShader: POV_SKY_FRAG,
+      uniforms: {
+        uUp: { value: new THREE.Vector3(0, 1, 0) },
+        uSunDir: { value: this.sunDir },
+        uImpactFx: { value: -1 },
+      },
+      side: THREE.BackSide,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.povSky = new THREE.Mesh(new THREE.SphereGeometry(POV_SKY_RADIUS, 32, 24), this.povSkyMat);
+    this.povSky.frustumCulled = false;
+    this.povSky.renderOrder = -100;
+    this.povGroundMat = new THREE.ShaderMaterial({
+      vertexShader: POV_GROUND_VERT,
+      fragmentShader: POV_GROUND_FRAG,
+      uniforms: {
+        uUp: { value: new THREE.Vector3(0, 1, 0) },
+        uSunDir: { value: this.sunDir },
+        uImpactFx: { value: -1 },
+      },
+    });
+    const povGroundGeo = new THREE.CircleGeometry(POV_GROUND_RADIUS, 96);
+    povGroundGeo.rotateX(-Math.PI / 2);
+    this.povGround = new THREE.Mesh(povGroundGeo, this.povGroundMat);
+    this.povGround.frustumCulled = false;
+    this.povGround.visible = false;
+    const povMoonGeo = coarsePointer
+      ? new THREE.SphereGeometry(0.7, 72, 48)
+      : new THREE.SphereGeometry(0.7, 160, 104);
+    this.povMoonMat = this.moonMat.clone();
+    this.povMoonMat.uniforms.uStretch.value = 0;
+    this.povMoon = new THREE.Mesh(povMoonGeo, this.povMoonMat);
+    this.povMoon.scale.setScalar(MOON_TRUE_SCALE);
+    this.povMoon.visible = false;
+    this.povMoon.frustumCulled = false;
+    this.povStars = this.buildStars();
+    this.povStarMats = [];
+    this.povStarBase = [];
+    for (const child of this.povStars.children) {
+      const mat = (child as THREE.Points).material as THREE.PointsMaterial;
+      this.povStarMats.push(mat);
+      this.povStarBase.push(mat.opacity);
+    }
+    this.povScene.background = new THREE.Color(0x02040a);
+    this.povScene.add(this.povSky, this.povGround, this.povMoon, this.povStars);
+
     // --- Post-processing (only used while Moonfall is active) ---
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
@@ -1247,6 +1423,8 @@ export class OrbitwatchScene {
     if (this.skyfallActive) this.applySkyfallPost();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.povCamera.aspect = w / h;
+    this.povCamera.updateProjectionMatrix();
     const satMat = this.points.material as THREE.ShaderMaterial;
     satMat.uniforms.uPixelRatio.value = ratio;
     this.mfEjectaMat.uniforms.uPixelRatio.value = ratio;
@@ -1257,6 +1435,10 @@ export class OrbitwatchScene {
     this.earthGroup.rotation.y = gmst;
     this.sunDir.set(sunScene[0], sunScene[1], sunScene[2]).normalize();
     this.mfSunLight.position.copy(this.sunDir).multiplyScalar(8);
+    this.povMoonMat.uniforms.uSunDir.value.copy(this.sunDir);
+    const sunAlt = this.sunDir.dot(this.povUp);
+    const starFade = (1 - THREE.MathUtils.smoothstep(sunAlt, -0.14, -0.02)) * this.povFireFade;
+    for (let i = 0; i < this.povStarMats.length; i++) this.povStarMats[i].opacity = this.povStarBase[i] * starFade;
   }
 
   updatePositions(buffer: Float32Array): void {
@@ -1356,6 +1538,10 @@ export class OrbitwatchScene {
     // Moonfall owns the shared composer and accent visuals; drop Skyfall state first (no Moonfall side effects).
     if (on && this.skyfallActive) this.setSkyfallActive(false);
     this.moonfallActive = on;
+    this.moonfallPov = false;
+    this.povMoon.visible = false;
+    this.povGround.visible = false;
+    this.controls.enabled = true;
     this.points.visible = !on && !this.skyfallActive;
     if (on) {
       this.observerMarker.visible = false;
@@ -1648,6 +1834,38 @@ export class OrbitwatchScene {
     this.moonMat.uniforms.uRoche.value = Math.max(0, Math.min(1, (p - 0.06) / 0.94));
     this.moonMat.uniforms.uTidalAxis.value.set(1, 0, 0);
     this.moonMat.uniforms.uStretch.value = p * p * 0.26;
+    this.povMoonMat.uniforms.uRoche.value = this.moonMat.uniforms.uRoche.value;
+    this.povMoonMat.uniforms.uTidalAxis.value.copy(this.moonMat.uniforms.uTidalAxis.value);
+    this.povMoonMat.uniforms.uStretch.value = 0;
+    this.povMoonMat.uniforms.uSunDir.value.copy(this.sunDir);
+    this.povMoon.position.set(x, y, z);
+    this.povMoon.scale.setScalar(MOON_TRUE_SCALE);
+    this.povMoon.quaternion.copy(this.moonMesh.quaternion);
+    this.povMoon.visible = this.moonfallActive && this.moonfallPov && visible;
+  }
+
+  /** Toggle the ground-level POV scene; the observer sits on the land vantage at `observerDir` (unit). */
+  setMoonfallPov(on: boolean, observerDir?: [number, number, number], fxTime = -1): void {
+    this.moonfallPov = on;
+    this.controls.enabled = !on;
+    this.povGround.visible = on;
+    if (!on) {
+      this.povMoon.visible = false;
+      return;
+    }
+    if (observerDir) this.povUp.set(observerDir[0], observerDir[1], observerDir[2]).normalize();
+    this.povSkyMat.uniforms.uUp.value.copy(this.povUp);
+    this.povGroundMat.uniforms.uUp.value.copy(this.povUp);
+    this.povGround.position.copy(this.povUp).multiplyScalar(1 - POV_GROUND_DROP);
+    this._povQuat.setFromUnitVectors(this._povYAxis, this.povUp);
+    this.povGround.quaternion.copy(this._povQuat);
+    this.povCamera.position.copy(this.povUp);
+    this._povPrevRight.set(this.povUp.z, 0, -this.povUp.x);
+    if (this._povPrevRight.lengthSq() < 1e-6) this._povPrevRight.set(1, 0, 0);
+    this._povPrevRight.normalize();
+    this.povSkyMat.uniforms.uImpactFx.value = fxTime;
+    this.povGroundMat.uniforms.uImpactFx.value = fxTime;
+    this.povMoon.visible = this.moonfallActive && this.povMoon.position.lengthSq() > 0;
   }
 
   setMoonfallTide(moonX: number, moonY: number, moonZ: number, amp: number): void {
@@ -1697,6 +1915,9 @@ export class OrbitwatchScene {
     this.mfRingMat.uniforms.uRingTime.value = 0;
     this.mfRingMat.uniforms.uRingAlpha.value = 0;
     this.mfShakeAmp = 0;
+    this.povSkyMat.uniforms.uImpactFx.value = -1;
+    this.povGroundMat.uniforms.uImpactFx.value = -1;
+    this.povFireFade = 1;
   }
 
   startMoonfallImpact(ix: number, iy: number, iz: number): void {
@@ -1737,11 +1958,17 @@ export class OrbitwatchScene {
     this.mfFlash.scale.set(1.1, 1.1, 1);
     this.mfShock.visible = false;
     this.mfShakeAmp = 0.24;
+    this.povSkyMat.uniforms.uImpactFx.value = 0;
+    this.povGroundMat.uniforms.uImpactFx.value = 0;
+    this.povFireFade = 0;
   }
 
   updateMoonfallFx(t: number): void {
     if (!this.moonfallActive) return;
     this.earthMat.uniforms.uImpactFx.value = t;
+    this.povSkyMat.uniforms.uImpactFx.value = t;
+    this.povGroundMat.uniforms.uImpactFx.value = t;
+    this.povFireFade = 0;
     this.cloudsMat.uniforms.uImpactFx.value = t;
     this.atmoMat.uniforms.uImpactFx.value = t;
     this.mfEjectaMat.uniforms.uFxTime.value = t;
@@ -2214,8 +2441,48 @@ export class OrbitwatchScene {
     return { x: clientX, y: clientY, visible };
   }
 
+  private renderMoonfallPov(dt: number): void {
+    const cam = this.povCamera;
+    cam.position.copy(this.povUp);
+    if (this.povMoon.visible) {
+      this._povF.copy(this.povMoon.position).sub(cam.position);
+      if (this._povF.lengthSq() > 1e-12) {
+        this._povF.normalize();
+        this._povRight.crossVectors(this._povF, this.povUp);
+        if (this._povRight.lengthSq() < 1e-10) {
+          this._povRight.copy(this._povPrevRight).addScaledVector(this._povF, -this._povPrevRight.dot(this._povF));
+        }
+        if (this._povRight.lengthSq() < 1e-10) {
+          this._povRight.set(1, 0, 0).addScaledVector(this._povF, -this._povF.x);
+        }
+        this._povRight.normalize();
+        this._povPrevRight.copy(this._povRight);
+        this._povCamUp.crossVectors(this._povRight, this._povF).normalize();
+        this._povZ.copy(this._povF).multiplyScalar(-1);
+        this._povBasis.makeBasis(this._povRight, this._povCamUp, this._povZ);
+        this.povLookQuat.setFromRotationMatrix(this._povBasis);
+      }
+    }
+    cam.quaternion.copy(this.povLookQuat);
+    if (!this.mfReducedMotion && this.mfShakeAmp > 0.0005) {
+      const s = this.mfShakeAmp * 0.045;
+      const t = this.elapsed;
+      cam.rotateX((Math.sin(t * 97.0) * 0.55 + Math.sin(t * 59.0 + 1.1) * 0.45) * s * 0.7);
+      cam.rotateY(Math.sin(t * 83.0 + 0.7) * s * 0.7);
+      cam.rotateZ(Math.sin(t * 71.0 + 2.0) * s * 0.45);
+      this.mfShakeAmp *= Math.exp(-dt * 1.65);
+    } else {
+      this.mfShakeAmp = 0;
+    }
+    this.renderer.render(this.povScene, cam);
+  }
+
   render(dt: number): void {
     this.elapsed += dt;
+    if (this.moonfallActive && this.moonfallPov) {
+      this.renderMoonfallPov(dt);
+      return;
+    }
     if (!this.moonfallActive) this.cloudsMesh.rotation.y = this.elapsed * 0.0035;
     const pulse = 1 + 0.16 * Math.sin(this.elapsed * 3.2);
     this.selMarker.scale.set(0.085 * pulse, 0.085 * pulse, 1);

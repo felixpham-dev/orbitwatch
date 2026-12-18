@@ -5,14 +5,22 @@ import { OrbitwatchScene } from './scene.ts';
 import { CATS, CAT_META, categorize } from './lib/categories.ts';
 import {
   R_CONTACT_KM,
+  R_EARTH_KM,
   ROCHE_LIMIT_KM,
   createMoonfallScenario,
   formatMassTnt,
+  gastRad,
   moonfallStateAt,
   tideResponseM,
   type MoonfallScenario,
   type MoonfallState,
 } from './moonfall/sim.ts';
+import {
+  latLonToEciDir,
+  moonAngularDiameterDeg,
+  pickMoonfallPovObserver,
+  type MoonfallPovObserver,
+} from './moonfall/pov.ts';
 import { SkyfallController } from './skyfall/controller.ts';
 import { DEG, compass16, eciToScene, formatDuration, sunEciDirection } from './lib/orbitMath.ts';
 import { buildShareQuery, parseShareParams } from './lib/shareState.ts';
@@ -129,6 +137,13 @@ const mfRestart = $<HTMLButtonElement>('mf-restart');
 const mfPlay = $<HTMLButtonElement>('mf-play');
 const mfSpeeds = $('mf-speeds');
 const mfCamera = $<HTMLButtonElement>('mf-camera');
+const mfPovBtn = $<HTMLButtonElement>('mf-pov');
+const mfPovInfo = $('mf-pov-info');
+const mfPovReal = $('mf-pov-real');
+const mfPovFlash = $('mf-pov-flash');
+const mfPovContact = $('mf-pov-contact');
+const mfPovContactTitle = $('mf-pov-contact-title');
+const mfPovContactSub = $('mf-pov-contact-sub');
 const mfStats = $('mf-stats');
 const mfMetrics = $('mf-metrics');
 const mfTimeline = $('mf-timeline');
@@ -331,6 +346,10 @@ let mfBoomBuf: AudioBuffer | null = null;
 let mfBoomSrc: AudioBufferSourceNode | null = null;
 let mfSoundOn = true;
 let mfReducedCamPhase = '';
+let mfPov = false;
+let mfPovObserver: MoonfallPovObserver | null = null;
+let mfPovDir: [number, number, number] = [1, 0, 0];
+let mfPovContactKey = '';
 const MF_FX_IMPACT_S = 7;
 const mfReducedMedia =
   typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
@@ -1625,6 +1644,33 @@ function mfPhaseKey(): MfPhase {
   return mfLastState?.roche ? 'roche' : 'fall';
 }
 
+function mfSyncPovOverlay(): void {
+  const active = mode === 'moonfall' && mfPov && !!mfScenario;
+  const contact = active && mfBraked && mfFxTime >= 0;
+  let op = 0;
+  if (contact) {
+    const t = mfFxTime;
+    op = mfReducedMotion ? Math.max(0, 0.32 * Math.exp(-t * 0.35)) : t < 0.25 ? 1 : Math.exp(-(t - 0.25) * 1.05);
+  }
+  const show = op > 0.002;
+  mfPovFlash.hidden = !show;
+  mfPovFlash.style.opacity = show ? Math.min(1, op).toFixed(3) : '0';
+  mfPovContact.hidden = !contact;
+  if (contact && mfPovObserver) {
+    const km = Math.round(mfPovObserver.offsetKm).toLocaleString('en-US');
+    const title = mfPovObserver.snapped ? 'Impact contact · land vantage' : 'Ground zero · contact';
+    const sub = mfPovObserver.snapped
+      ? `Hypothetical observer on the nearest land (${km} km from the impact point) — the ground POV feed ends here. Switch to Orbit view to see the aftermath.`
+      : 'Hypothetical observer at the impact point — the ground POV feed ends here. Switch to Orbit view to see the aftermath.';
+    const key = `${title}|${sub}`;
+    if (key !== mfPovContactKey) {
+      mfPovContactKey = key;
+      mfPovContactTitle.textContent = title;
+      mfPovContactSub.textContent = sub;
+    }
+  }
+}
+
 function mfBuildUi(): void {
   const leftDefs: Array<[string, string]> = [
     ['dist', 'Distance'],
@@ -1707,10 +1753,13 @@ function mfUpdateUi(): void {
     const fxText = fx < 60 ? `${fx.toFixed(1)}s` : `${Math.floor(fx / 60)}m ${pad2(Math.floor(fx % 60))}s`;
     mfCountdownLabel.textContent = (fx < MF_FX_IMPACT_S ? 'Contact + real-time' : 'Aftermath · real-time') + pausedSuffix;
     mfCountdown.textContent = `T+ ${fxText}`;
-    mfHeroSub.textContent =
-      fx < MF_FX_IMPACT_S
-        ? `Moon shattered at ${site} · crust/melt pulse · seismic wave crossing the globe`
-        : 'Magma ocean · molten debris disk · vapor/steam pulse · Reset to replay';
+    mfHeroSub.textContent = mfPov
+      ? (fx < MF_FX_IMPACT_S
+          ? 'Impact contact — hypothetical POV feed ends here. Switch to Orbit view to see the aftermath.'
+          : 'Aftermath — switch to Orbit view to see the magma ocean and debris disk.')
+      : (fx < MF_FX_IMPACT_S
+          ? `Moon shattered at ${site} · crust/melt pulse · seismic wave crossing the globe`
+          : 'Magma ocean · molten debris disk · vapor/steam pulse · Reset to replay');
   } else {
     const remaining = Math.max(0, sc.impactMs - mfSimMs);
     const rate = `${mfSpeedKey === 'auto' ? 'Auto ' : ''}${mfRateLabel(mfEffectiveMsPerSec())}`;
@@ -1767,6 +1816,38 @@ function mfUpdateUi(): void {
   }
   mfCamera.classList.toggle('active', mfAutoCam);
   mfCamera.setAttribute('aria-pressed', String(mfAutoCam));
+  mfCamera.disabled = mfPov;
+  mfPovBtn.classList.toggle('active', mfPov);
+  mfPovBtn.setAttribute('aria-pressed', String(mfPov));
+  mfPovBtn.textContent = mfPov ? 'Orbit view' : 'Ground POV';
+  mfPovBtn.title = mfPov ? 'Switch to the orbit view' : 'Ground POV: fixed observer at the impact point or nearest land';
+  mfPovBtn.setAttribute('aria-label', mfPov ? 'Switch to orbit view' : 'Ground POV — fixed observer on land at the impact point');
+  mfPovInfo.hidden = !mfPov;
+  mfPovReal.hidden = !mfPov;
+  if (mfPov && mfPovObserver) {
+    const where = fmtLatLon(mfPovObserver.latDeg, mfPovObserver.lonDeg);
+    if (mfFxTime >= 0) {
+      const contactWhere = mfPovObserver.snapped
+        ? `nearest land ${Math.round(mfPovObserver.offsetKm).toLocaleString('en-US')} km from impact`
+        : 'at the impact point (ground zero)';
+      mfPovInfo.textContent = `Ground POV · ${where} · ${contactWhere} — contact; the feed ends here.`;
+    } else {
+      const [mx, my, mz] = eciToScene(st.r.x, st.r.y, st.r.z);
+      const dx = mx - mfPovDir[0];
+      const dy = my - mfPovDir[1];
+      const dz = mz - mfPovDir[2];
+      const distUnits = Math.hypot(dx, dy, dz) || 1;
+      const distKm = distUnits * R_EARTH_KM;
+      const diam = moonAngularDiameterDeg(distKm);
+      const elev = Math.asin(Math.max(-1, Math.min(1, (dx * mfPovDir[0] + dy * mfPovDir[1] + dz * mfPovDir[2]) / distUnits))) / DEG;
+      const posLabel = mfPovObserver.snapped
+        ? `nearest land ${Math.round(mfPovObserver.offsetKm).toLocaleString('en-US')} km from impact`
+        : 'at the impact point (ground zero)';
+      const size = diam >= 60 ? `${diam.toFixed(0)}° across` : `${diam.toFixed(1)}° across`;
+      const horizon = elev + diam / 2 < 0 ? ' · below horizon' : '';
+      mfPovInfo.textContent = `Ground POV · ${where} · ${posLabel} · Moon ${size} at ${Math.round(distKm).toLocaleString('en-US')} km${horizon}`;
+    }
+  }
 }
 
 // Smooth auto pacing: rate falls continuously as time-to-contact shrinks; total fall ~22 s for 5 days.
@@ -1775,6 +1856,11 @@ function mfEffectiveMsPerSec(): number {
   if (opt.msPerSec !== null) return opt.msPerSec;
   if (!mfScenario) return 60_000;
   const remMs = Math.max(0, mfScenario.impactMs - mfSimMs);
+  if (mfPov) {
+    // POV Auto: ~24 s total, slower final approach so the growing Moon is readable from the ground.
+    const remS = remMs / 1000;
+    return Math.max(10, Math.pow(remS, 0.75) / 0.24375) * 1000;
+  }
   return Math.max(30_000, 2400 * Math.sqrt(remMs));
 }
 
@@ -1968,6 +2054,7 @@ function updateMoonfall(dt: number): void {
     scene.setMoonfallTide(mx, my, mz, st.visualTideAmp * Math.max(0, 1 - mfFxTime * 0.5));
   }
   mfUpdateCamera(dt);
+  if (mfPov) mfSyncPovOverlay();
   const now = performance.now();
   if (now - mfLastUiAt > 100) {
     mfLastUiAt = now;
@@ -1975,9 +2062,22 @@ function updateMoonfall(dt: number): void {
   }
 }
 
+function mfComputeMfPov(): void {
+  if (!mfScenario) {
+    mfPovObserver = null;
+    return;
+  }
+  mfPovObserver = pickMoonfallPovObserver(mfScenario.impactLatDeg, mfScenario.impactLonDeg);
+  const eci = latLonToEciDir(mfPovObserver.latDeg, mfPovObserver.lonDeg, gastRad(mfScenario.impactMs));
+  const p = eciToScene(eci.x * R_EARTH_KM, eci.y * R_EARTH_KM, eci.z * R_EARTH_KM);
+  const len = Math.hypot(p[0], p[1], p[2]) || 1;
+  mfPovDir = [p[0] / len, p[1] / len, p[2] / len];
+}
+
 function mfResetScenario(): void {
   stopMfBoom();
   mfScenario = createMoonfallScenario(Date.now());
+  mfComputeMfPov();
   mfBraked = false;
   mfPlaying = false;
   mfSimMs = mfScenario.t0Ms;
@@ -1991,6 +2091,8 @@ function mfResetScenario(): void {
   scene.resetMoonfallFx();
   scene.controls.maxDistance = 400;
   scene.focusOnOrigin();
+  scene.setMoonfallPov(mfPov, mfPovDir, -1);
+  mfSyncPovOverlay();
   mfUpdateUi();
 }
 
@@ -2009,9 +2111,12 @@ function setMode(next: ViewMode): void {
   }
   if (prev === 'moonfall') {
     mfPlaying = false;
+    mfPov = false;
     stopMfBoom();
+    scene.setMoonfallPov(false);
     scene.setMoonfallActive(false);
     scene.controls.maxDistance = 160;
+    mfSyncPovOverlay();
   }
   if (prev === 'skyfall') {
     skyfall.deactivate();
@@ -2072,6 +2177,7 @@ function setMode(next: ViewMode): void {
     sbRenderChallengeStatus();
     if (sbCraft) sbRenderTelemetry(sbCraft);
   } else if (isMf) {
+    mfPov = false;
     scene.setMoonfallActive(true);
     mfResetScenario();
   } else if (isSf) {
@@ -2153,6 +2259,13 @@ function bindEvents(): void {
   });
   mfCamera.addEventListener('click', () => {
     mfAutoCam = !mfAutoCam;
+    mfUpdateUi();
+  });
+  mfPovBtn.addEventListener('click', () => {
+    if (mode !== 'moonfall' || !mfScenario) return;
+    mfPov = !mfPov;
+    scene.setMoonfallPov(mfPov, mfPovDir, mfFxTime);
+    mfSyncPovOverlay();
     mfUpdateUi();
   });
   sbSite.addEventListener('change', () => {
