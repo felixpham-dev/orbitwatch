@@ -57,6 +57,28 @@ import {
   tideResponseM,
   visualTideAmp,
 } from '../src/moonfall/sim.ts';
+import { estimateSatMassKg } from '../src/skyfall/mass.ts';
+import {
+  brakeToPerigee,
+  ecefFromEci,
+  gmstRad,
+  horizonRadiusKm,
+  latLonFromEcef,
+  speedAtRadiusKmS,
+  timeToPerigeeS,
+} from '../src/skyfall/orbit.ts';
+import {
+  createSkyfallScenario,
+  estimateSurvivalFraction,
+  skyfallObjectStateAt,
+  skyfallStateAt,
+} from '../src/skyfall/sim.ts';
+import {
+  selectHeroes,
+  selectSurvivorMarkers,
+  SKYFALL_MAX_HEROES,
+  SKYFALL_MAX_SURVIVOR_MARKERS,
+} from '../src/skyfall/hero.ts';
 
 let checks = 0;
 const ok = (cond, msg) => {
@@ -563,6 +585,561 @@ ok(snap.sats.length > 5_000, `catalog has satellites (${snap.sats.length})`);
   }
   const mt = formatMassTnt(sc.impactSpeedKmS);
   ok(mt > 1e12 && mt < 1e16, `impact energy is catastrophic scale (${mt.toExponential(1)} Mt TNT)`);
+}
+
+// 12. Skyfall (hypothetical brake-to-80km reentry): synthetic fixture, deterministic scenario math
+{
+  const t0 = Date.UTC(2026, 11, 18, 12, 0, 0);
+  const stateAtAlt = (altKm, incDeg) =>
+    rvFromElements({ a: EARTH_RADIUS_KM + altKm, e: 0, i: incDeg * DEG, raan: 0, argp: 0, nu: 0 });
+  const sats = [
+    { OBJECT_NAME: 'ISS (ZARYA)', NORAD_CAT_ID: 25544 },
+    { OBJECT_NAME: 'STARLINK-5000', NORAD_CAT_ID: 50000 },
+    { OBJECT_NAME: 'ONEWEB-0006', NORAD_CAT_ID: 60006 },
+    { OBJECT_NAME: 'GPS BIIR-2 (PRN 13)', NORAD_CAT_ID: 24876 },
+    { OBJECT_NAME: 'GOES 16', NORAD_CAT_ID: 41866 },
+    { OBJECT_NAME: 'HST', NORAD_CAT_ID: 20580 },
+    { OBJECT_NAME: 'NO STATE SAT', NORAD_CAT_ID: 90000 },
+  ];
+  const states = [
+    stateAtAlt(400, 51.6),   // 0 ISS
+    stateAtAlt(550, 53),     // 1 Starlink
+    stateAtAlt(1200, 87.9),  // 2 OneWeb
+    stateAtAlt(20200, 55),   // 3 GPS (MEO)
+    stateAtAlt(35786, 0.05), // 4 GEO
+    stateAtAlt(468, 28.5),   // 5 Hubble
+    null,                    // 6 invalid
+  ];
+  const scA = createSkyfallScenario(sats, states, t0);
+  const scB = createSkyfallScenario(sats, states, t0);
+  const close = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol * Math.max(1, Math.abs(a), Math.abs(b));
+  const finiteVec = (v) => Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
+  const byIdx = (sc, i) => sc.objects[i];
+
+  // Determinstic for fixed inputs
+  ok(JSON.stringify(scA) === JSON.stringify(scB), 'skyfall scenario deterministic for fixed fixture/epoch');
+
+  // Counts and contiguous indices
+  ok(
+    scA.objectCount === 7 && scA.validCount === 6 && scA.invalidCount === 1 &&
+    scA.objects.length === 7 && scA.objects.every((o, i) => o.index === i) &&
+    scA.objects.map((o) => o.valid).join(',') === 'true,true,true,true,true,true,false',
+    'skyfall counts and indices (6 valid, 1 invalid, contiguous)',
+  );
+
+  // Launch-mass table
+  {
+    const expected = [420000, 306, 150, 2000, 5000, 11100];
+    ok(
+      expected.every((m, i) => {
+        const o = byIdx(scA, i);
+        return estimateSatMassKg(sats[i].OBJECT_NAME) === m && o.massKg === m &&
+          o.massKg === estimateSatMassKg(o.name, o.category);
+      }),
+      'skyfall mass estimates (ISS 420t, Starlink 306, OneWeb 150, GPS 2000, GOES 5000, HST 11100)',
+    );
+  }
+
+  // Retrograde brake: positive dv and perigee lands at 80 km
+  ok(
+    scA.objects.slice(0, 6).every((o) => {
+      const el = elementsFromRV(o.braked);
+      const rpPerigeeAlt = el.a * (1 - el.e) - EARTH_RADIUS_KM;
+      return o.valid && Number.isFinite(o.dvKmS) && o.dvKmS > 0 &&
+        Number.isFinite(o.perigeeAltKm) && Math.abs(o.perigeeAltKm - 80) < 1e-6 &&
+        Math.abs(rpPerigeeAlt - 80) < 1e-6;
+    }),
+    'skyfall brake dv > 0 and perigee ~80 km for every valid object',
+  );
+
+  // Regime classification
+  {
+    const expected = ['leo', 'leo', 'leo', 'meo', 'geo', 'leo'];
+    ok(
+      expected.every((r, i) => byIdx(scA, i).regime === r),
+      'skyfall regimes: LEO/LEO/LEO/MEO/GEO/LEO',
+    );
+  }
+
+  // Delta-v ordering and research ranges
+  {
+    const leoIdx = [0, 1, 2, 5];
+    const dv = (i) => byIdx(scA, i).dvKmS;
+    const leoOk = leoIdx.every((i) => dv(i) >= 0.09 && dv(i) <= 0.31);
+    const meo = dv(3);
+    const geo = dv(4);
+    ok(
+      leoOk && meo >= 1.3 && meo <= 1.6 && geo >= 1.45 && geo <= 1.55 &&
+      geo > meo && meo > Math.max(...leoIdx.map(dv)),
+      `skyfall dv ranges/order (LEO ${leoIdx.map((i) => dv(i).toFixed(3)).join('/')}, MEO ${meo.toFixed(3)}, GEO ${geo.toFixed(3)})`,
+    );
+  }
+
+  // Entry speed: finite, LEO ~7.8-8.5, MEO/GEO higher, GEO > MEO > LEO
+  {
+    const v = (i) => byIdx(scA, i).entrySpeedKmS;
+    const leoIdx = [0, 1, 2, 5];
+    ok(
+      [0, 1, 2, 3, 4, 5].every((i) => Number.isFinite(v(i)) && v(i) > 0) &&
+      leoIdx.every((i) => v(i) >= 7.8 && v(i) <= 8.6) &&
+      v(3) > 9.5 && v(4) > 9.5 &&
+      v(4) > v(3) && v(3) > Math.max(...leoIdx.map(v)),
+      `skyfall entry speeds: LEO ~8.0-8.4, MEO ${v(3).toFixed(2)}, GEO ${v(4).toFixed(2)} km/s`,
+    );
+  }
+
+  // Entry timing: LEO ~40-52 min, MEO ~2.9 h, GEO ~5.2 h; entryMs = t0 + delay
+  {
+    const o = (i) => byIdx(scA, i);
+    const leoIdx = [0, 1, 2, 5];
+    ok(
+      [0, 1, 2, 3, 4, 5].every((i) =>
+        Number.isFinite(o(i).entryDelayS) && o(i).entryDelayS > 0 &&
+        Number.isFinite(o(i).entryMs) &&
+        Math.abs((o(i).entryMs - t0) - o(i).entryDelayS * 1000) < 1e-3) &&
+      leoIdx.every((i) => o(i).entryDelayS >= 2400 && o(i).entryDelayS <= 3100) &&
+      o(3).entryDelayS >= 2.5 * 3600 && o(3).entryDelayS <= 3.3 * 3600 &&
+      o(4).entryDelayS >= 4.8 * 3600 && o(4).entryDelayS <= 5.6 * 3600,
+      `skyfall entry delays: LEO ${leoIdx.map((i) => (o(i).entryDelayS / 60).toFixed(1)).join('/')} min, MEO ${(o(3).entryDelayS / 3600).toFixed(2)} h, GEO ${(o(4).entryDelayS / 3600).toFixed(2)} h`,
+    );
+  }
+
+  // Per-object state before/after entry boundary
+  ok(
+    scA.objects.slice(0, 6).every((obj) => {
+      const before = skyfallObjectStateAt(obj, obj.entryMs - 1000);
+      const after = skyfallObjectStateAt(obj, obj.entryMs + 1);
+      return before.status === 'falling' && Number.isFinite(before.altKm) && before.altKm > 80 &&
+        finiteVec(before.r) && finiteVec(before.v) &&
+        after.status === 'reentered' && after.frac === 1 && finiteVec(after.r);
+    }),
+    'skyfall state is falling 1 s before entry and reentered 1 s after',
+  );
+
+  // Aggregate terminal state: all valid reentered, zero remaining energy
+  {
+    const tEnd = Math.max(...scA.objects.filter((o) => o.valid).map((o) => o.entryMs)) + 5000;
+    const st = skyfallStateAt(scA, tEnd);
+    ok(
+      st.reentered === scA.validCount && st.active === 0 && st.orbiting === 0 && st.falling === 0 &&
+      st.objects.length === scA.validCount &&
+      Number.isFinite(st.energyRemainingJ) &&
+      st.energyRemainingJ <= 1e-6 * Math.max(1, scA.totalEnergyJ) &&
+      Math.abs(st.energyReenteredJ - scA.totalEnergyJ) <= 1e-6 * Math.max(1, scA.totalEnergyJ),
+      `skyfall terminal state: reentered=${st.reentered}, remaining=${st.energyRemainingJ} J`,
+    );
+  }
+
+  // Energy: positive, sums, kt TNT conversion, per-kg bounds (LEO ~30-36, MEO/GEO ~48-62 MJ/kg)
+  {
+    const validObjs = scA.objects.filter((o) => o.valid);
+    const sumJ = validObjs.reduce((a, o) => a + o.energyJ, 0);
+    const perKgMJ = (o) => o.energyJ / o.massKg / 1e6;
+    const leoIdx = [0, 1, 2, 5];
+    ok(
+      validObjs.every((o) => Number.isFinite(o.energyJ) && o.energyJ > 0) &&
+      Number.isFinite(scA.totalEnergyJ) && scA.totalEnergyJ > 0 &&
+      close(scA.totalEnergyJ, sumJ) &&
+      close(scA.energyKtTnt, scA.totalEnergyJ / 4.184e12, 1e-9) &&
+      leoIdx.every((i) => perKgMJ(byIdx(scA, i)) >= 30 && perKgMJ(byIdx(scA, i)) <= 36) &&
+      perKgMJ(byIdx(scA, 3)) >= 48 && perKgMJ(byIdx(scA, 3)) <= 62 &&
+      perKgMJ(byIdx(scA, 4)) >= 48 && perKgMJ(byIdx(scA, 4)) <= 62,
+      `skyfall energy totals and per-kg bounds (total ${scA.energyKtTnt.toExponential(2)} kt TNT)`,
+    );
+  }
+
+  // Entry geodetic coordinates (spherical lat/lon) from braked propagation + ECEF conversion
+  ok(
+    scA.objects.slice(0, 6).every((obj) => {
+      const entryState = propagate(obj.braked, obj.entryDelayS, MU_EARTH);
+      const ecef = ecefFromEci(entryState.r, obj.entryMs);
+      const { latDeg, lonDeg } = latLonFromEcef(ecef);
+      return Number.isFinite(latDeg) && Number.isFinite(lonDeg) &&
+        Math.abs(latDeg - obj.entryLatDeg) < 1e-6 &&
+        Math.abs(lonDeg - obj.entryLonDeg) < 1e-6 &&
+        obj.entryLatDeg >= -90 && obj.entryLatDeg <= 90 &&
+        obj.entryLonDeg >= -180 && obj.entryLonDeg <= 180;
+    }),
+    'skyfall entry lat/lon matches independent propagate + ECEF conversion within 1e-6 deg',
+  );
+
+  // Survivors: bounds, totals, sorted descending, length <= 12
+  {
+    const validObjs = scA.objects.filter((o) => o.valid);
+    const sumSurv = validObjs.reduce((a, o) => a + o.survivorMassKg, 0);
+    const sortedDesc = scA.survivors.every((o, i, arr) =>
+      o.valid && o.survivorMassKg > 0 &&
+      (i === 0 || arr[i - 1].survivorMassKg >= o.survivorMassKg));
+    ok(
+      validObjs.every((o) => o.survivorMassKg >= 0 && o.survivorMassKg <= o.massKg) &&
+      close(scA.survivorMassKg, sumSurv) &&
+      scA.survivors.length <= 12 && scA.survivors.length === validObjs.length &&
+      sortedDesc,
+      `skyfall survivors bounded, summed and sorted (${scA.survivors.length} entries)`,
+    );
+  }
+
+  // Survivor fraction: monotonic, bounded, with 0.8-1.2 jitter around estimate
+  ok(
+    estimateSurvivalFraction(420000) === 0.25 &&
+    estimateSurvivalFraction(3) === 0.01 &&
+    estimateSurvivalFraction(420000) > estimateSurvivalFraction(306) &&
+    estimateSurvivalFraction(306) > estimateSurvivalFraction(3) &&
+    scA.objects.filter((o) => o.valid).every((o) => {
+      const f = estimateSurvivalFraction(o.massKg);
+      const lo = o.massKg * f * 0.8;
+      const hi = o.massKg * f * 1.2;
+      return f > 0 && f <= 0.4 && o.survivorMassKg >= lo - 1e-9 && o.survivorMassKg <= hi + 1e-9;
+    }),
+    'skyfall survival fraction monotonic (ISS 0.25 > smallsat 0.01) and jitter in 0.8-1.2x',
+  );
+
+  // Seed affects survivors (deterministic jitter) but not energy or entry data
+  {
+    const sc1 = createSkyfallScenario(sats, states, t0, 1);
+    const sc1b = createSkyfallScenario(sats, states, t0, 1);
+    const sc2 = createSkyfallScenario(sats, states, t0, 2);
+    const entryKey = (sc) => JSON.stringify(sc.objects.filter((o) => o.valid)
+      .map((o) => [o.entryMs, o.entryDelayS, o.entryLatDeg, o.entryLonDeg, o.entrySpeedKmS, o.energyJ]));
+    const survivors1 = sc1.objects.filter((o) => o.valid).map((o) => o.survivorMassKg);
+    const survivors2 = sc2.objects.filter((o) => o.valid).map((o) => o.survivorMassKg);
+    ok(
+      JSON.stringify(sc1) === JSON.stringify(sc1b) && sc1.seed === 1 && sc2.seed === 2 &&
+      entryKey(sc1) === entryKey(sc2) && close(sc1.totalEnergyJ, sc2.totalEnergyJ) &&
+      survivors1.some((s, i) => s !== survivors2[i]),
+      'skyfall seed changes only survivor jitter, deterministically',
+    );
+  }
+
+  // Invalid object: safe zeros, estimated mass, excluded from totals
+  {
+    const inv = byIdx(scA, 6);
+    const invState = skyfallObjectStateAt(inv, t0);
+    const validObjs = scA.objects.filter((o) => o.valid);
+    ok(
+      inv.valid === false && inv.regime === 'invalid' && inv.energyJ === 0 &&
+      inv.survivorMassKg === 0 && inv.dvKmS === 0 && inv.entryDelayS === 0 &&
+      inv.massKg === 500 && inv.massKg === estimateSatMassKg(inv.name, inv.category) &&
+      invState.status === 'reentered' && invState.frac === 1 &&
+      invState.r.x === 0 && invState.r.y === 0 && invState.r.z === 0 &&
+      close(scA.totalMassKg, validObjs.reduce((a, o) => a + o.massKg, 0)) &&
+      close(scA.totalEnergyJ, validObjs.reduce((a, o) => a + o.energyJ, 0)) &&
+      close(scA.survivorMassKg, validObjs.reduce((a, o) => a + o.survivorMassKg, 0)),
+      'skyfall invalid object has zeroed outputs and is excluded from totals',
+    );
+  }
+
+  // No NaN/Infinity/null anywhere in serialized scenario
+  {
+    const finiteDeep = (v) =>
+      typeof v === 'number' ? Number.isFinite(v) :
+      typeof v === 'string' ? !/(NaN|Infinity)/.test(v) :
+      typeof v === 'boolean' ? true :
+      v && typeof v === 'object' ?
+        (Array.isArray(v) ? v.every(finiteDeep) : Object.values(v).every(finiteDeep)) :
+        false;
+    const json = JSON.stringify(scA);
+    ok(finiteDeep(scA) && finiteDeep(JSON.parse(json)) && !json.includes('null'), 'skyfall scenario has no NaN/Infinity/null anywhere');
+  }
+
+  // Epoch sweep: shifting t0 by one day shifts entry times, keeps coords finite/valid
+  {
+    const dayMs = 86400000;
+    const shifted = createSkyfallScenario(sats, states, t0 + dayMs);
+    ok(
+      shifted.validCount === scA.validCount &&
+      scA.objects.filter((o) => o.valid).every((o, i) => {
+        const o2 = shifted.objects[i];
+        const st2 = skyfallObjectStateAt(o2, o2.entryMs + 1);
+        return o2.valid && Math.abs((o2.entryMs - o.entryMs) - dayMs) < 1e-3 &&
+          o2.entryDelayS === o.entryDelayS && close(o2.energyJ, o.energyJ) &&
+          Number.isFinite(o2.entryLatDeg) && Number.isFinite(o2.entryLonDeg) &&
+          o2.entryLatDeg >= -90 && o2.entryLatDeg <= 90 &&
+          o2.entryLonDeg >= -180 && o2.entryLonDeg <= 180 &&
+          st2.status === 'reentered' && finiteVec(st2.r);
+      }),
+      'skyfall epoch sweep shifts entryMs by exactly 86400000 ms with finite coordinates',
+    );
+  }
+
+  // Already-low orbit: osculating perigee ~70 km, below the 80 km target.
+  // At apogee (alt ~748 km) sim.ts coasts the unchanged orbit to perigee (one ~85 min half-orbit).
+  // At perigee (alt ~70 km, below entry radius) entry is immediate; brakeToPerigee reports alreadyLow, not target-at-radius.
+  {
+    const lowElements = { a: 6780, e: 0.05, i: 51.6 * DEG, raan: 0, argp: 0 };
+    const lowSat = { OBJECT_NAME: 'LOW ORBIT SAT', NORAD_CAT_ID: 90001 };
+    const lowState = rvFromElements({ ...lowElements, nu: Math.PI });
+    const atPerigee = rvFromElements({ ...lowElements, nu: 0 });
+    const brake = brakeToPerigee(lowState);
+    const brakeAtPerigee = brakeToPerigee(atPerigee);
+    const scLow = createSkyfallScenario([lowSat], [lowState], t0);
+    const o = scLow.objects[0];
+    const stStart = skyfallStateAt(scLow, t0);
+    const stEnd = skyfallStateAt(scLow, o.entryMs + 1);
+    ok(
+      brake.alreadyLow === true && brake.feasible === false &&
+      Math.abs(brake.perigeeAltKm - 70) < 1e-6 &&
+      o.valid === true && o.regime === 'already-low' && o.dvKmS === 0 &&
+      Math.abs(o.perigeeAltKm - 70) < 1e-6 &&
+      o.entryDelayS >= 2400 && o.entryDelayS <= 3400 &&
+      o.entryMs > t0 &&
+      Number.isFinite(o.entrySpeedKmS) && o.entrySpeedKmS > 0 &&
+      Number.isFinite(o.energyJ) && o.energyJ > 0 &&
+      stStart.orbiting === 1 && stStart.reentered === 0 && stStart.active === 1 &&
+      stEnd.reentered === 1 && stEnd.active === 0 &&
+      Math.abs(stEnd.energyRemainingJ) <= 1e-6 * Math.max(1, scLow.totalEnergyJ) &&
+      JSON.stringify(scLow).indexOf('null') === -1,
+      `skyfall already-low at apogee (perigee 70 km, alt 748 km): coast ${o.entryDelayS.toFixed(0)} s to perigee, dv 0, entry ${o.entrySpeedKmS.toFixed(2)} km/s`,
+    );
+
+    const scLow2 = createSkyfallScenario([lowSat], [atPerigee], t0);
+    const o2 = scLow2.objects[0];
+    const st2 = skyfallStateAt(scLow2, t0);
+    ok(
+      brakeAtPerigee.alreadyLow === true && brakeAtPerigee.feasible === false &&
+      brakeAtPerigee.reason === 'already at/below target perigee' &&
+      Math.abs(brakeAtPerigee.perigeeAltKm - 70) < 1e-6 &&
+      o2.valid === true && o2.regime === 'already-low' && o2.dvKmS === 0 &&
+      o2.entryDelayS === 0 && o2.entryMs === t0 &&
+      Number.isFinite(o2.entrySpeedKmS) && o2.entrySpeedKmS > 0 &&
+      st2.reentered === 1 && st2.active === 0 &&
+      JSON.stringify(scLow2).indexOf('null') === -1,
+      `skyfall already-low at perigee (alt 70 km): alreadyLow true, immediate entry, dv 0, entry ${o2.entrySpeedKmS.toFixed(2)} km/s`,
+    );
+  }
+
+  // Standalone helpers: horizon radius, GMST/ECEF, time-to-perigee edge cases
+  {
+    const h100 = horizonRadiusKm(100);
+    const h400 = horizonRadiusKm(400);
+    const g = gmstRad(t0);
+    const ecef = ecefFromEci({ x: 7000, y: 0, z: 0 }, t0);
+    const ll = latLonFromEcef(ecef);
+    const zeroVel = { r: { x: 7000, y: 0, z: 0 }, v: { x: 0, y: 0, z: 0 } };
+    const hyper = { r: { x: 7000, y: 0, z: 0 }, v: { x: 0, y: 12, z: 0 } };
+    ok(
+      h100 >= 1100 && h100 <= 1150 && h100 > 0 &&
+      horizonRadiusKm(0) === 0 && horizonRadiusKm(-5) === 0 &&
+      h400 > h100 &&
+      Number.isFinite(g) && g >= 0 && g < 2 * Math.PI &&
+      finiteVec(ecef) && Number.isFinite(ll.latDeg) && Number.isFinite(ll.lonDeg) &&
+      timeToPerigeeS(zeroVel) === null && timeToPerigeeS(hyper) === null,
+      `skyfall helpers: horizon(100km)=${h100.toFixed(1)} km, horizon(400)=${h400.toFixed(0)} km, GMST/ECEF finite, edge cases null`,
+    );
+  }
+
+  // Hero selection and survivor markers (deterministic, generic labels only)
+  {
+    const validObjs = scA.objects.filter((o) => o.valid);
+    const heroA = selectHeroes(validObjs);
+    const heroB = selectHeroes([...validObjs].reverse());
+    const sig = (list) => JSON.stringify(list.map((e) => [e.obj.index, e.label, e.role, e.fragments]));
+    const allowedLabels = new Set([
+      'Large station', 'Space telescope', 'Station module', 'Cargo spacecraft', 'Crew capsule',
+      'Large GEO satellite', 'Rocket stage', 'High-orbit satellite', 'MEO satellite',
+      'GEO satellite', 'Large satellite',
+    ]);
+    const allowedRoles = new Set([
+      'station', 'telescope', 'cargo', 'capsule', 'geo', 'meo', 'heo', 'rocket-body', 'large',
+    ]);
+
+    ok(
+      sig(heroA) === sig(selectHeroes(validObjs)) && sig(heroA) === sig(heroB),
+      'skyfall heroes deterministic and order-independent',
+    );
+    ok(
+      heroA.length === Math.min(validObjs.length, SKYFALL_MAX_HEROES) &&
+      new Set(heroA.map((e) => e.obj.index)).size === heroA.length &&
+      heroA.every((e) => e.obj.valid === true && e.obj.index !== 6) &&
+      heroA.every((e) => Number.isInteger(e.fragments) && e.fragments >= 3 && e.fragments <= 7) &&
+      heroA.every((e) => allowedLabels.has(e.label) && allowedRoles.has(e.role)),
+      'skyfall heroes unique, valid-only, count <= min(valid,10), fragments 3..7, generic labels/roles',
+    );
+    ok(
+      heroA[0].obj.index === 0 && heroA[0].label === 'Large station' && heroA[0].role === 'station' &&
+      heroA[1].obj.index === 5 && heroA[1].label === 'Space telescope' && heroA[1].role === 'telescope' &&
+      heroA[2].obj.index === 4 && heroA[2].label === 'Large GEO satellite' && heroA[2].role === 'geo',
+      'skyfall hero priority picks ISS, HST, GOES first in order',
+    );
+    ok(
+      heroA[3].obj.index === 3 && heroA[3].label === 'MEO satellite' && heroA[3].role === 'meo' &&
+      heroA[4].obj.index === 1 && heroA[4].label === 'Large satellite' && heroA[4].role === 'large' &&
+      heroA[5].obj.index === 2 && heroA[5].label === 'Large satellite' && heroA[5].role === 'large',
+      'skyfall hero regime fill (MEO GPS) then heaviest remaining (Starlink, OneWeb)',
+    );
+
+    const proto = scA.objects[0];
+    const mk = (index, name, massKg, regime, seed) => ({
+      ...proto, index, name, massKg, regime, seed, valid: true,
+    });
+    const built = selectHeroes([
+      mk(10, 'CSS (TIANHE)', 22000, 'leo', 7),
+      mk(11, 'TZ-1', 13000, 'leo', 8),
+      mk(12, 'GOES-U', 5000, 'geo', 12),
+      mk(13, 'SL-16 R/B', 9000, 'leo', 6),
+      mk(14, 'FENGYUN 3G', 3600, 'meo', 10),
+    ]);
+    ok(
+      selectHeroes([]).length === 0 &&
+      selectHeroes(validObjs.slice(0, 2)).length === 2 &&
+      built.length === 5 && new Set(built.map((e) => e.obj.index)).size === 5 &&
+      built[0].label === 'Station module' && built[0].role === 'station' && built[0].fragments === 5 &&
+      built[1].label === 'Large GEO satellite' && built[1].role === 'geo' &&
+      built[2].label === 'Rocket stage' && built[2].role === 'rocket-body' && built[2].fragments === 4 &&
+      built[3].label === 'MEO satellite' && built[3].role === 'meo' &&
+      built[4].label === 'Large satellite' && built[4].role === 'large',
+      'skyfall heroes constructed priority/fallback, fragments, empty and short inputs',
+    );
+
+    const markers = selectSurvivorMarkers(scA);
+    const sortedSurvivors = markers.every((m, i) => i === 0 || markers[i - 1].survivorMassKg >= m.survivorMassKg);
+    ok(
+      markers.length === Math.min(scA.survivors.length, SKYFALL_MAX_SURVIVOR_MARKERS) &&
+      markers.length <= SKYFALL_MAX_SURVIVOR_MARKERS &&
+      markers.every((m, i) => m === scA.survivors[i] && m.valid === true && m.survivorMassKg > 0) &&
+      sortedSurvivors,
+      `skyfall survivor markers sample valid and sorted (${markers.length} of ${scA.survivors.length})`,
+    );
+
+    const manySurvivors = Array.from({ length: 15 }, (_, i) => ({
+      ...validObjs[i % validObjs.length], index: 200 + i, survivorMassKg: 1000 - i * 10,
+    }));
+    const capped = selectSurvivorMarkers({ ...scA, survivors: manySurvivors });
+    const tenHeroes = selectHeroes(
+      Array.from({ length: 14 }, (_, i) => mk(300 + i, `PLAIN SAT ${i}`, 100 + i * 10, 'leo', i)),
+    );
+    ok(
+      capped.length === 10 && capped[0].index === 200 && capped[9].index === 209 &&
+      selectSurvivorMarkers({ ...scA, survivors: null }).length === 0 &&
+      selectSurvivorMarkers(undefined).length === 0 &&
+      tenHeroes.length === SKYFALL_MAX_HEROES &&
+      tenHeroes.every((e) => e.role === 'large' && e.label === 'Large satellite') &&
+      tenHeroes[0].obj.massKg >= tenHeroes[1].obj.massKg,
+      'skyfall marker cap 10/missing -> [], hero cap 10 heaviest fill',
+    );
+  }
+
+  // D4 extra invariants: seed/epoch extremes, mass ordering, vis-viva, ±1 s entry bracket,
+  // monotonic fall, ECEF round-trip, horizon footprint and accounting (GEO included).
+  {
+    const allFinite = (v) =>
+      typeof v === 'number' ? Number.isFinite(v) :
+      typeof v === 'string' || typeof v === 'boolean' ? true :
+      Array.isArray(v) ? v.every(allFinite) :
+      v && typeof v === 'object' ? Object.values(v).every(allFinite) : false;
+    const inLatLonRange = (o) =>
+      Number.isFinite(o.entryLatDeg) && o.entryLatDeg >= -90 && o.entryLatDeg <= 90 &&
+      Number.isFinite(o.entryLonDeg) && o.entryLonDeg >= -180 && o.entryLonDeg <= 180;
+
+    const extremes = [
+      createSkyfallScenario(sats, states, t0, 0),
+      createSkyfallScenario(sats, states, t0, Number.MAX_SAFE_INTEGER),
+      createSkyfallScenario(sats, states, 0),
+      createSkyfallScenario(sats, states, Number.MAX_SAFE_INTEGER),
+    ];
+    ok(
+      extremes.every((sc) => sc.validCount === 6 && sc.invalidCount === 1 &&
+        allFinite(sc) && sc.objects.filter((o) => o.valid).every(inLatLonRange)),
+      'skyfall seed/epoch sweep (0, MAX_SAFE_INTEGER) finite with valid coords',
+    );
+
+    const massChain = [
+      estimateSatMassKg('CUBESAT-1'),
+      estimateSatMassKg('ONEWEB-0006'),
+      estimateSatMassKg('STARLINK-5000'),
+      estimateSatMassKg('UNKNOWN SAT'),
+      estimateSatMassKg('UNKNOWN SAT', 'navigation'),
+      estimateSatMassKg('UNKNOWN SAT', 'weather'),
+      estimateSatMassKg('UNKNOWN SAT', 'science'),
+      estimateSatMassKg('CREW DRAGON'),
+      estimateSatMassKg('ISS (ZARYA)'),
+    ];
+    ok(
+      massChain.every((m, i) => Number.isFinite(m) && m > 0 && (i === 0 || m > massChain[i - 1])) &&
+      snap.sats.every((s) => {
+        const m = estimateSatMassKg(s.OBJECT_NAME, categorize(s.OBJECT_NAME));
+        return Number.isFinite(m) && m > 0;
+      }),
+      `skyfall mass > 0 for full snapshot and grows by class (${massChain.join('/')} kg)`,
+    );
+
+    const validObjs = scA.objects.filter((o) => o.valid);
+    const visViva = validObjs.every((o) => {
+      const r0 = Math.hypot(o.braked.r.x, o.braked.r.y, o.braked.r.z);
+      const v0 = Math.hypot(o.braked.v.x, o.braked.v.y, o.braked.v.z);
+      const a = elementsFromRV(o.braked).a;
+      const vVis = Math.sqrt(MU_EARTH * (2 / r0 - 1 / a));
+      const vPerigee = Math.sqrt(MU_EARTH * (2 / (EARTH_RADIUS_KM + 80) - 1 / a));
+      return Math.abs(v0 - vVis) < 1e-9 * vVis &&
+        Math.abs(speedAtRadiusKmS(o.braked, r0) - vVis) < 1e-9 * vVis &&
+        Math.abs(o.entrySpeedKmS - vPerigee) < 1e-6 * vPerigee;
+    });
+    ok(visViva, 'skyfall braked state satisfies vis-viva at burn radius and 80 km perigee');
+
+    const bracketOk = validObjs.every((o) => {
+      const entryR = EARTH_RADIUS_KM + 80;
+      const atEntry = propagate(o.braked, o.entryDelayS, MU_EARTH);
+      const rEntry = Math.hypot(atEntry.r.x, atEntry.r.y, atEntry.r.z);
+      const before = skyfallObjectStateAt(o, o.entryMs - 1000);
+      const after = skyfallObjectStateAt(o, o.entryMs + 1000);
+      const rEdge = skyfallObjectStateAt(o, o.entryMs - 1);
+      return Math.abs(rEntry - entryR) < 0.01 &&
+        before.status === 'falling' && before.altKm > 80 &&
+        rEdge.status === 'falling' &&
+        after.status === 'reentered' &&
+        Math.hypot(after.r.x, after.r.y, after.r.z) <= entryR + 1e-6;
+    });
+    ok(bracketOk, 'skyfall entry bracketed within ±1 s at the 80 km threshold');
+
+    const monotonic = validObjs.every((o) => {
+      let prev = Infinity;
+      for (const f of [0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95]) {
+        const alt = skyfallObjectStateAt(o, t0 + o.entryDelayS * 1000 * f).altKm;
+        if (!(alt < prev && alt > 80)) return false;
+        prev = alt;
+      }
+      return true;
+    });
+    ok(monotonic, 'skyfall altitude decreases monotonically through each fall');
+
+    const ecefRoundTrip = validObjs.every((o) => {
+      const atEntry = propagate(o.braked, o.entryDelayS, MU_EARTH);
+      const ecef = ecefFromEci(atEntry.r, o.entryMs);
+      const theta = gmstRad(o.entryMs);
+      const c = Math.cos(theta);
+      const s = Math.sin(theta);
+      const back = { x: c * ecef.x - s * ecef.y, y: s * ecef.x + c * ecef.y, z: ecef.z };
+      const rMag = Math.hypot(atEntry.r.x, atEntry.r.y, atEntry.r.z);
+      const ll = latLonFromEcef(ecef);
+      return Math.hypot(back.x - atEntry.r.x, back.y - atEntry.r.y, back.z - atEntry.r.z) < 1e-9 * rMag &&
+        Math.abs(ll.latDeg) <= 90 && Math.abs(ll.lonDeg) <= 180 &&
+        Number.isFinite(ll.latDeg) && Number.isFinite(ll.lonDeg) &&
+        Math.abs(ll.latDeg - o.entryLatDeg) < 1e-6 &&
+        Math.abs(ll.lonDeg - o.entryLonDeg) < 1e-6;
+    });
+    ok(ecefRoundTrip, 'skyfall ECEF rotates back to ECI and entry lat/lon round-trips');
+
+    // The horizon footprint is finite and grows with altitude (so it shrinks on descent).
+    const altSweep = [35786, 20200, 400, 100, 80];
+    const footprints = altSweep.map((a) => horizonRadiusKm(a));
+    ok(
+      footprints.every((h) => Number.isFinite(h) && h > 0) &&
+      footprints.every((h, i) => i === 0 || h < footprints[i - 1]) &&
+      horizonRadiusKm(80) > 1000 && horizonRadiusKm(35786) > 8000,
+      `skyfall horizon footprint finite and shrinks on descent (${footprints.map((h) => h.toFixed(0)).join(' -> ')} km)`,
+    );
+
+    const geo = scA.objects.find((o) => o.name === 'GOES 16');
+    const terminal = skyfallStateAt(scA, Math.max(...validObjs.map((o) => o.entryMs)) + 1000);
+    ok(
+      Boolean(geo) && geo.valid && geo.regime === 'geo' && geo.energyJ > 0 && inLatLonRange(geo) &&
+      scA.validCount + scA.invalidCount === scA.objectCount &&
+      terminal.reentered + terminal.active === scA.validCount &&
+      terminal.falling === 0 && terminal.orbiting === 0 &&
+      validObjs.every((o) => o.survivorMassKg >= 0 && o.survivorMassKg <= o.massKg),
+      'skyfall accounting: GEO included, valid+invalid=total, reentered+active=valid, survivor mass bounded',
+    );
+  }
 }
 
 console.log(`selfcheck passed: ${checks} assertions, ${snap.sats.length} satellites, snapshot ${snap.generatedAt}`);

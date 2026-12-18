@@ -13,6 +13,7 @@ import {
   type MoonfallScenario,
   type MoonfallState,
 } from './moonfall/sim.ts';
+import { SkyfallController } from './skyfall/controller.ts';
 import { DEG, compass16, eciToScene, formatDuration, sunEciDirection } from './lib/orbitMath.ts';
 import { buildShareQuery, parseShareParams } from './lib/shareState.ts';
 import {
@@ -107,11 +108,15 @@ const loadingText = $('loading-text');
 const modeLiveBtn = $<HTMLButtonElement>('mode-live');
 const modeSandboxBtn = $<HTMLButtonElement>('mode-sandbox');
 const modeMoonfallBtn = $<HTMLButtonElement>('mode-moonfall');
+const modeSkyfallBtn = $<HTMLButtonElement>('mode-skyfall');
 const brandSub = $('brand-sub');
 const sbLeft = $('sb-left');
 const sbPanel = $('sb-panel');
 const mfLeft = $('mf-left');
 const mfPanel = $('mf-panel');
+const sfLeft = $('sf-left');
+const sfPanel = $('sf-panel');
+const rightPanelEl = $('right-panel');
 const mfPhase = $('mf-phase');
 const mfDv = $('mf-dv');
 const mfCountdown = $('mf-countdown');
@@ -218,6 +223,7 @@ const satLabelText = satLabel.querySelector('span') as HTMLSpanElement;
 // --- Runtime handles ---
 let scene!: OrbitwatchScene;
 let worker!: Worker;
+let skyfall!: SkyfallController;
 
 let posSeq = 0;
 let detailsSeq = 0;
@@ -241,7 +247,7 @@ let urlSyncTimer = 0;
 let shareFeedbackTimer = 0;
 
 // --- Sandbox runtime ---
-type ViewMode = 'live' | 'sandbox' | 'moonfall';
+type ViewMode = 'live' | 'sandbox' | 'moonfall' | 'skyfall';
 type SliderKey = keyof typeof sbSliders;
 type MfPhase = 'real' | 'fall' | 'roche' | 'impact' | 'aftermath';
 
@@ -607,6 +613,10 @@ function onWorkerMessage(msg: WorkerResponse): void {
         satStateWaiters.delete(msg.seq);
         wait(msg.state);
       }
+      break;
+    }
+    case 'skyfallInit': {
+      skyfall?.onWorkerInit(msg);
       break;
     }
   }
@@ -1989,6 +1999,7 @@ function setMode(next: ViewMode): void {
   const prev = mode;
   const isSb = next === 'sandbox';
   const isMf = next === 'moonfall';
+  const isSf = next === 'skyfall';
   const isLive = next === 'live';
 
   if (prev === 'sandbox') {
@@ -2002,6 +2013,10 @@ function setMode(next: ViewMode): void {
     scene.setMoonfallActive(false);
     scene.controls.maxDistance = 160;
   }
+  if (prev === 'skyfall') {
+    skyfall.deactivate();
+    scene.controls.maxDistance = 160;
+  }
   if (prev === 'live' && state.selected >= 0) liveSelectionBeforeSandbox = state.selected;
   if (!isLive) {
     selectSatellite(null);
@@ -2012,21 +2027,32 @@ function setMode(next: ViewMode): void {
   mode = next;
   document.body.classList.toggle('mode-sandbox', isSb);
   document.body.classList.toggle('mode-moonfall', isMf);
+  document.body.classList.toggle('mode-skyfall', isSf);
   modeLiveBtn.classList.toggle('active', isLive);
   modeSandboxBtn.classList.toggle('active', isSb);
   modeMoonfallBtn.classList.toggle('active', isMf);
+  modeSkyfallBtn.classList.toggle('active', isSf);
   modeLiveBtn.setAttribute('aria-pressed', String(isLive));
   modeSandboxBtn.setAttribute('aria-pressed', String(isSb));
   modeMoonfallBtn.setAttribute('aria-pressed', String(isMf));
+  modeSkyfallBtn.setAttribute('aria-pressed', String(isSf));
   brandSub.textContent = isSb
     ? 'Orbital sandbox · Simplified physics'
     : isMf
       ? 'Moonfall · Hypothetical impact'
-      : 'Live orbital traffic · SGP4';
+      : isSf
+        ? 'Skyfall · Hypothetical intervention'
+        : 'Live orbital traffic · SGP4';
   sbLeft.hidden = !isSb;
   sbPanel.hidden = !isSb;
   mfLeft.hidden = !isMf;
   mfPanel.hidden = !isMf;
+  sfLeft.hidden = !isSf;
+  sfPanel.hidden = !isSf;
+  rightPanelEl.setAttribute(
+    'aria-label',
+    isSb ? 'Sandbox telemetry' : isMf ? 'Moonfall scenario details' : isSf ? 'Skyfall scenario details' : 'Satellite details',
+  );
 
   if (isSb) {
     scene.setSandboxActive(true);
@@ -2048,6 +2074,11 @@ function setMode(next: ViewMode): void {
   } else if (isMf) {
     scene.setMoonfallActive(true);
     mfResetScenario();
+  } else if (isSf) {
+    scene.controls.maxDistance = 160;
+    scene.focusOnOrigin();
+    scene.setSkyfallActive(true);
+    skyfall.activate(state.simTime);
   } else {
     scene.controls.maxDistance = 160;
     if (liveSelectionBeforeSandbox >= 0 && liveSelectionBeforeSandbox < state.total) {
@@ -2091,6 +2122,7 @@ function bindEvents(): void {
   modeLiveBtn.addEventListener('click', () => setMode('live'));
   modeSandboxBtn.addEventListener('click', () => setMode('sandbox'));
   modeMoonfallBtn.addEventListener('click', () => setMode('moonfall'));
+  modeSkyfallBtn.addEventListener('click', () => setMode('skyfall'));
   mfBrake.addEventListener('click', () => {
     if (!mfScenario || mfBraked) return;
     prepareMfAudio();
@@ -2374,7 +2406,8 @@ function frame(now: number): void {
     }
   }
 
-  const skyMs = mode === 'moonfall' && mfScenario ? mfSimMs : state.simTime;
+  const skyMs =
+    mode === 'moonfall' && mfScenario ? mfSimMs : mode === 'skyfall' && skyfall ? skyfall.clockMs : state.simTime;
   const date = new Date(skyMs);
   const gmst = satellite.gstime(date);
   const sp = satellite.sunPos(satellite.jday(date));
@@ -2388,9 +2421,11 @@ function frame(now: number): void {
     sbUpdateCraft();
   } else if (mode === 'moonfall') {
     updateMoonfall(rawDt);
+  } else if (mode === 'skyfall') {
+    skyfall.update(rawDt);
   }
 
-  if (mode !== 'moonfall' && state.ready && (state.playing || positionsDirty)) requestPositions();
+  if (mode !== 'moonfall' && mode !== 'skyfall' && state.ready && (state.playing || positionsDirty)) requestPositions();
 
   if (now - lastTimeUi > 100) {
     lastTimeUi = now;
@@ -2517,6 +2552,16 @@ async function boot(): Promise<void> {
   worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
   worker.onmessage = (ev: MessageEvent<WorkerResponse>) => onWorkerMessage(ev.data);
   worker.onerror = (ev) => setLoading(`Worker error: ${ev.message || 'failed to load'}`, 0.6);
+  skyfall = new SkyfallController({
+    scene,
+    getCatalog: () => state.sats,
+    requestInit: (tMs, seq) => worker.postMessage({ type: 'skyfallInit', t: tMs, seq } satisfies WorkerRequest),
+    onRefreshLive: (tMs) => {
+      state.simTime = tMs;
+      positionsDirty = true;
+      requestPositions(true);
+    },
+  });
   setLoading(`Encoding ${state.total.toLocaleString()} orbits…`, 0.62);
   worker.postMessage({ type: 'init', sats: state.sats } satisfies WorkerRequest);
 

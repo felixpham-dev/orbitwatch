@@ -36,6 +36,7 @@
               <button id="mode-live" class="mode-btn active" type="button" aria-pressed="true">Live</button>
               <button id="mode-sandbox" class="mode-btn" type="button" aria-pressed="false">Sandbox</button>
               <button id="mode-moonfall" class="mode-btn" type="button" aria-pressed="false">Moonfall</button>
+              <button id="mode-skyfall" class="mode-btn" type="button" aria-pressed="false">Skyfall</button>
             </div>
           </div>
           <div class="brand-sub" id="brand-sub">Live orbital traffic · SGP4</div>
@@ -145,10 +146,42 @@
           <div class="mf-playrow">
             <button id="mf-play" class="play-btn mf-play" type="button" aria-label="Play simulation" disabled>▶</button>
             <div id="mf-speeds" class="mf-speeds" role="group" aria-label="Moonfall simulation speed"></div>
-            <button id="mf-camera" class="ghost-btn active" type="button" aria-pressed="true" aria-label="Automatic cinematic camera" title="Toggle automatic cinematic camera">Auto cam</button>
+            <button id="mf-camera" class="ghost-btn active" type="button" aria-pressed="true" aria-label="Auto cam — automatic cinematic camera" title="Toggle automatic cinematic camera">Auto cam</button>
           </div>
           <div id="mf-stats" class="mf-stats"></div>
           <p class="sb-note" id="mf-note">Speed <b>Auto</b> compresses the ~5-day fall and slows into the final approach. Drag the globe to take over the camera; press <b>Auto cam</b> to resume cinematic framing. Timings and visuals are illustrative, not a hydrocode simulation.</p>
+        </section>
+
+        <section id="sf-left" class="sf-left" hidden aria-label="Skyfall controls">
+          <div class="sf-topline">
+            <span class="sf-era">Hypothetical scenario</span>
+            <span id="sf-phase" class="sf-phase" aria-live="polite">Real catalog</span>
+          </div>
+          <p class="sb-note" id="sf-blurb">Brake every catalogued satellite at once with a hypothetical per-object retrograde burn (<b id="sf-dv">—</b> to ~80 km perigee). Roughly 17,000 objects lose orbital speed and re-enter over hours. Most burn up; some hardware may reach the ground. Earth survives; the constellation does not. <b>The sky falls. Earth stays.</b></p>
+          <div class="sf-hero">
+            <div class="sf-hero-label" id="sf-hero-label">Loading real catalog</div>
+            <div class="sf-hero-value" id="sf-hero-value">—</div>
+            <div class="sf-hero-sub" id="sf-hero-sub">Propagating real SGP4 orbits…</div>
+            <div class="sf-progress" aria-hidden="true"><i id="sf-progress-bar"></i></div>
+          </div>
+          <div class="sf-btn-row">
+            <button id="sf-brake" class="sb-btn sf-btn-primary" type="button" disabled>Brake all satellites</button>
+            <button id="sf-reset" class="sb-btn sb-btn-ghost" type="button" disabled>Reset to real sky</button>
+          </div>
+          <div class="sf-playrow">
+            <button id="sf-play" class="play-btn sf-play" type="button" aria-label="Play simulation" disabled>▶</button>
+            <div id="sf-speeds" class="sf-speeds" role="group" aria-label="Skyfall simulation speed"></div>
+            <button id="sf-camera" class="ghost-btn active" type="button" aria-pressed="true" aria-label="Auto cam — automatic cinematic camera" title="Toggle automatic cinematic camera">Auto cam</button>
+            <button id="sf-motion" class="ghost-btn" type="button" aria-pressed="false" title="Reduce motion: static trails and no flicker">Reduce motion</button>
+          </div>
+          <div id="sf-stats" class="sf-stats">
+            <div class="sf-stat" data-sf-k="tracked"><span class="k">Tracked</span><span class="v">—</span></div>
+            <div class="sf-stat" data-sf-k="active"><span class="k">Still overhead</span><span class="v">—</span></div>
+            <div class="sf-stat" data-sf-k="reentered"><span class="k">Re-entered (est.)</span><span class="v">—</span></div>
+            <div class="sf-stat" data-sf-k="down" title="Estimated surviving debris mass that may reach the ground (±2–3×)"><span class="k">Down (est.)</span><span class="v">—</span></div>
+          </div>
+          <p class="sb-note" id="sf-data-note" hidden></p>
+          <p class="sb-note" id="sf-note" hidden>Auto compresses the full two-body fall, including its long-period tail, into about 42 seconds with a four-beat camera. Drag the globe to take over; press <b>Auto cam</b> to resume. Starts paused; press Brake to begin. Hero bursts, survivor markers and streaks are illustrative — see What is real.</p>
         </section>
       </aside>
 
@@ -228,6 +261,43 @@
             <p class="sb-note"><b>Computed:</b> a hypothetical brake onto a canonical ~45° entry trajectory (perigee solved numerically; ~9.88 km/s Earth-centred at contact, 8,108 km). Two-body gravity plus tidal response h₂H gives the fall, contact point and equilibrium tide (~0.22 m at present distance, ~23 km at contact); solar tide and other uncertainties are omitted. The fluid Roche limit (18,400 km) is an idealized reference; a rigid body's idealization is ~9,500 km. The Moon stays largely coherent to contact — stretching, cracking, shedding near-side material/dust, with teardrop/L1 deformation near contact — then shatters on contact. Earth absorbs only ~1.5% of its gravitational binding energy, survives, and becomes a magma ocean with crust/melt debris, a vapor/steam pulse and a debris disk.</p>
             <p class="sb-note"><b>Illustrative:</b> the brake itself is impossible in nature; the tidal bulge is exaggerated ×10 for visibility; crust shards, plume, lava shader and debris disk are stylised visuals, not a hydrocode simulation.</p>
             <p class="sb-note"><b>Credits:</b> texture sources and licenses (NASA, Solar System Scope CC BY 4.0) are listed in <a href="CREDITS.md" target="_blank" rel="noopener">CREDITS.md</a>.</p>
+          </div>
+        </div>
+
+        <div id="sf-panel" class="sf-panel" hidden>
+          <div class="details-head">
+            <div class="details-title">
+              <h2>Skyfall</h2>
+              <div class="sel-tags"><span class="tag sf-tag">Hypothetical intervention</span><span class="tag sf-tag">Two-body · real catalog</span></div>
+            </div>
+          </div>
+          <div class="sf-panel-block">
+            <div class="section-head"><span class="eyebrow">Timeline</span><span class="hint">computed</span></div>
+            <ol class="sf-timeline" id="sf-timeline">
+              <li data-sf-phase="catalog"><span>01</span><div><b>Real catalog</b><small>Current catalog and real SGP4 orbits at this moment (observed)</small></div></li>
+              <li data-sf-phase="brake"><span>02</span><div><b>Brake</b><small>Hypothetical per-object retrograde burn to ~80 km perigee</small></div></li>
+              <li data-sf-phase="burn"><span>03</span><div><b>Sky burns</b><small>Two-body Kepler fall; most LEO objects re-enter within ~40–49 minutes</small></div></li>
+              <li data-sf-phase="impacts"><span>04</span><div><b>Impacts</b><small>Sparse surviving hardware may reach the ground (estimated; random re-entry, not targeted)</small></div></li>
+              <li data-sf-phase="quiet"><span>05</span><div><b>Quiet orbit</b><small>0 in orbit · Earth still here</small></div></li>
+            </ol>
+          </div>
+          <div class="sf-panel-block">
+            <div class="section-head"><span class="eyebrow">Computed</span><span class="hint">estimated where marked</span></div>
+            <div id="sf-metrics" class="stats sf-metrics"></div>
+            <p class="sb-note" id="sf-energy-sub">Energy is spread across the upper atmosphere over time — not one explosion.</p>
+          </div>
+          <div class="sf-panel-block">
+            <div class="section-head"><span class="eyebrow">Over me · passes</span><span class="hint">unavailable</span></div>
+            <p class="sb-note" id="sf-overpass">Passes unavailable in Skyfall — the scenario hides overhead and pass predictions.</p>
+          </div>
+          <div class="sf-panel-block">
+            <div class="section-head"><span class="eyebrow">What is real</span><span class="hint">observed · computed · estimated · illustrative</span></div>
+            <p class="sb-note"><b>Observed:</b> current satellite catalog (CelesTrak GP snapshot) and real SGP4 orbits at the moment you press Brake.</p>
+            <p class="sb-note"><b>Computed:</b> a hypothetical targeted retrograde brake to ~80 km perigee for each object, two-body Kepler time to entry, entry speed and entry energy. This is not a validated re-entry, ablation or hydrocode simulation.</p>
+            <p class="sb-note"><b>Estimated:</b> per-class launch masses, surviving debris mass and down mass are order-of-magnitude estimates (±2–3×). Survivor re-entry is random, not targeted; most small objects burn up, while some hardware may reach Earth. Expected casualty risk is very low (estimated; safety threshold 1e-4 per uncontrolled re-entry), and no historical deaths from falling satellite debris are known.</p>
+            <p class="sb-note"><b>Illustrative:</b> streak shapes, heating colours, pacing, highlighted hero bursts, fragment sprites and survivor markers are stylised visuals, not a thermal or debris-survival model; survivor markers sit at computed entry points, not landing forecasts. The brake itself is hypothetical and not a real capability.</p>
+            <p class="sb-note"><b>About this simulation:</b> Skyfall is a fiction of infrastructure loss, not a geological catastrophe. Not modelled: collisions, debris cascade, ablation physics, ground damage, casualties, service loss, climate or ecosystems. No country or operator is represented. For a real event, consult official emergency and space agencies.</p>
+            <p class="sb-note"><b>Credits:</b> catalog CelesTrak GP; ephemeris and rendering credits in <a href="CREDITS.md" target="_blank" rel="noopener">CREDITS.md</a>.</p>
           </div>
         </div>
       </aside>

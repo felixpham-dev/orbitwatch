@@ -8,6 +8,8 @@ import { SimplexNoise } from 'three/addons/math/SimplexNoise.js';
 import type { Cat } from './types.ts';
 import { CAT_META } from './lib/categories.ts';
 import { earthLocalToLatLon, latLonToEarthLocal } from './lib/orbitMath.ts';
+import { SkyfallTrailLayer } from './skyfall/trailLayer.ts';
+import { SkyfallFxLayer, type SkyfallFxPlan } from './skyfall/fxLayer.ts';
 
 // Shared GLSL: 3D value/Voronoi noise + blackbody ramp + decelerating shock radius.
 const GLSL_NOISE = /* glsl */ `
@@ -599,6 +601,26 @@ function makeRockGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+interface SkyfallKey {
+  t: number;
+  kind: 0 | 1 | 2; // 0 wide, 1 mid, 2 limb
+  mul: number;
+  thetaDeg: number;
+  drift: number;
+}
+
+const SKYFALL_KEYS: readonly SkyfallKey[] = [
+  { t: 0, kind: 0, mul: 1, thetaDeg: 118, drift: -0.2 },
+  { t: 9, kind: 0, mul: 1, thetaDeg: 118, drift: 0.05 },
+  { t: 11, kind: 0, mul: 1, thetaDeg: 118, drift: 0.05 },
+  { t: 23, kind: 1, mul: 1, thetaDeg: 112, drift: 0.65 },
+  { t: 24, kind: 1, mul: 1, thetaDeg: 112, drift: 0.65 },
+  { t: 29, kind: 2, mul: 1, thetaDeg: 108, drift: 0.3 },
+  { t: 34, kind: 2, mul: 1.08, thetaDeg: 108, drift: 0.48 },
+  { t: 42, kind: 0, mul: 1.12, thetaDeg: 118, drift: 0.6 },
+];
+const SKYFALL_DEG = Math.PI / 180;
+
 export class OrbitwatchScene {
   readonly renderer: THREE.WebGLRenderer;
   readonly camera: THREE.PerspectiveCamera;
@@ -686,6 +708,33 @@ export class OrbitwatchScene {
   private readonly mfEjectaSeedAttr: THREE.BufferAttribute;
   private readonly mfEjectaPosAttr: THREE.BufferAttribute;
   private moonfallActive = false;
+  private readonly skyfallTrail: SkyfallTrailLayer;
+  private readonly skyfallFx: SkyfallFxLayer;
+  private readonly coarsePointer: boolean;
+  private skyfallMobile: boolean;
+  private readonly bloomPass: UnrealBloomPass;
+  private skyfallCalm = false;
+  private skyfallReducedFrame = -1;
+  private skyfallBlendT = 1;
+  private skyfallBlendFromFov = 38;
+  private readonly skyfallBlendFromPos = new THREE.Vector3();
+  private readonly skyfallBlendFromTarget = new THREE.Vector3();
+  private readonly _skySun = new THREE.Vector3();
+  private readonly _skyP = new THREE.Vector3();
+  private readonly _skyQ = new THREE.Vector3();
+  private readonly _skyUp = new THREE.Vector3(0, 1, 0);
+  private readonly _skyX = new THREE.Vector3(1, 0, 0);
+  private readonly _skyDir = new THREE.Vector3();
+  private readonly _skyUpV = new THREE.Vector3();
+  private readonly _skyPos = new THREE.Vector3();
+  private readonly _skyTarget = new THREE.Vector3();
+  private readonly _skyPosA = new THREE.Vector3();
+  private readonly _skyTargetA = new THREE.Vector3();
+  private readonly _skyPosB = new THREE.Vector3();
+  private readonly _skyTargetB = new THREE.Vector3();
+  private skyfallActive = false;
+  private skyfallLivePointsVisible = true;
+  private readonly skyfallHidden = new Map<THREE.Object3D, boolean>();
   private sandboxActive = false;
   private mfShakeAmp = 0;
   private readonly mfShakeVec = new THREE.Vector3();
@@ -699,6 +748,8 @@ export class OrbitwatchScene {
   constructor(opts: SceneOptions) {
     this.count = opts.count;
     const coarsePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    this.coarsePointer = coarsePointer;
+    this.skyfallMobile = coarsePointer || window.innerWidth <= 860;
     this.renderer = new THREE.WebGLRenderer({ canvas: opts.canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, coarsePointer ? 1.5 : 2));
     this.renderer.toneMapping = THREE.AgXToneMapping;
@@ -970,6 +1021,16 @@ export class OrbitwatchScene {
     this.points.frustumCulled = false;
     this.scene.add(this.points);
 
+    // Skyfall reuses the live point cloud pre-drop and the shared composer for trail bloom.
+    this.skyfallTrail = new SkyfallTrailLayer(this.count, { mobile: coarsePointer });
+    this.skyfallTrail.mesh.visible = false;
+    this.scene.add(this.skyfallTrail.mesh);
+    this.skyfallFx = new SkyfallFxLayer({ mobile: this.skyfallMobile });
+    this.skyfallFx.worldPoints.visible = false;
+    this.skyfallFx.earthPoints.visible = false;
+    this.scene.add(this.skyfallFx.worldPoints);
+    this.earthGroup.add(this.skyfallFx.earthPoints);
+
     // --- Selection + observer visuals ---
     const dotTex = makeDotTexture();
     const ringTex = makeRingTexture();
@@ -1123,7 +1184,9 @@ export class OrbitwatchScene {
     // --- Post-processing (only used while Moonfall is active) ---
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.42, 1.05));
+    const bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.42, 1.05);
+    this.bloomPass = bloomPass;
+    this.composer.addPass(bloomPass);
     this.composer.addPass(new OutputPass());
 
     this.resize();
@@ -1176,6 +1239,12 @@ export class OrbitwatchScene {
     const ratio = this.renderer.getPixelRatio();
     this.composer.setPixelRatio(ratio);
     this.composer.setSize(w, h);
+    this.skyfallMobile = this.coarsePointer || w <= 860;
+    this.skyfallTrail.setViewport(w, h, ratio);
+    this.skyfallTrail.setMobile(this.skyfallMobile);
+    this.skyfallFx.setViewport(w, h, ratio);
+    this.skyfallFx.setMobile(this.skyfallMobile);
+    if (this.skyfallActive) this.applySkyfallPost();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     const satMat = this.points.material as THREE.ShaderMaterial;
@@ -1205,13 +1274,21 @@ export class OrbitwatchScene {
     this.alphaAttr.needsUpdate = true;
   }
 
+  private setAccentVisible(obj: THREE.Object3D, visible: boolean): void {
+    if (this.skyfallActive && this.skyfallHidden.has(obj)) {
+      this.skyfallHidden.set(obj, visible);
+    } else {
+      obj.visible = visible;
+    }
+  }
+
   setSelection(index: number, cat: Cat): void {
     this.selectedIndex = index;
     if (index < 0) {
-      this.selMarker.visible = false;
-      this.groundDot.visible = false;
-      this.orbitLine.visible = false;
-      this.groundLine.visible = false;
+      this.setAccentVisible(this.selMarker, false);
+      this.setAccentVisible(this.groundDot, false);
+      this.setAccentVisible(this.orbitLine, false);
+      this.setAccentVisible(this.groundLine, false);
       return;
     }
     const color = new THREE.Color(CAT_META[cat].color);
@@ -1219,10 +1296,10 @@ export class OrbitwatchScene {
     (this.groundLine.material as THREE.LineBasicMaterial).color.copy(color);
     (this.groundDot.material as THREE.SpriteMaterial).color.copy(color);
     (this.selMarker.material as THREE.SpriteMaterial).color.copy(color);
-    this.selMarker.visible = true;
-    this.groundDot.visible = false;
-    this.orbitLine.visible = false;
-    this.groundLine.visible = false;
+    this.setAccentVisible(this.selMarker, true);
+    this.setAccentVisible(this.groundDot, false);
+    this.setAccentVisible(this.orbitLine, false);
+    this.setAccentVisible(this.groundLine, false);
   }
 
   updateSelectionGeometry(orbit: Float32Array, groundTrack: Float32Array): void {
@@ -1233,24 +1310,24 @@ export class OrbitwatchScene {
     const groundAttr = this.groundLine.geometry.getAttribute('position') as THREE.BufferAttribute;
     (groundAttr.array as Float32Array).set(groundTrack);
     groundAttr.needsUpdate = true;
-    this.orbitLine.visible = true;
-    this.groundLine.visible = true;
+    this.setAccentVisible(this.orbitLine, true);
+    this.setAccentVisible(this.groundLine, true);
   }
 
   setGroundDot(lat: number | null, lon: number | null): void {
     if (lat === null || lon === null || this.selectedIndex < 0) {
-      this.groundDot.visible = false;
+      this.setAccentVisible(this.groundDot, false);
       return;
     }
     const p = latLonToEarthLocal(lat, lon, 1.012);
     this.groundDot.position.set(p[0], p[1], p[2]);
-    this.groundDot.visible = true;
+    this.setAccentVisible(this.groundDot, true);
   }
 
   setObserver(lat: number, lon: number): void {
     const p = latLonToEarthLocal(lat, lon, 1.012);
     this.observerMarker.position.set(p[0], p[1], p[2]);
-    this.observerMarker.visible = true;
+    this.setAccentVisible(this.observerMarker, true);
   }
 
   setSandboxActive(on: boolean): void {
@@ -1276,8 +1353,10 @@ export class OrbitwatchScene {
   }
 
   setMoonfallActive(on: boolean): void {
+    // Moonfall owns the shared composer and accent visuals; drop Skyfall state first (no Moonfall side effects).
+    if (on && this.skyfallActive) this.setSkyfallActive(false);
     this.moonfallActive = on;
-    this.points.visible = !on;
+    this.points.visible = !on && !this.skyfallActive;
     if (on) {
       this.observerMarker.visible = false;
       this.selMarker.visible = false;
@@ -1296,6 +1375,258 @@ export class OrbitwatchScene {
       this.cloudsMesh.rotation.y = this.elapsed * 0.0035;
       this.resetMoonfallFx();
     }
+  }
+
+  // Skyfall lifecycle: keep live points visible until drop; trails reuse the composer (no Moonfall side effects).
+  setSkyfallActive(on: boolean): void {
+    if (on === this.skyfallActive || (on && this.moonfallActive)) return;
+    this.skyfallActive = on;
+    if (on) {
+      for (const obj of [this.observerMarker, this.selMarker, this.orbitLine, this.groundLine, this.groundDot] as const) {
+        this.skyfallHidden.set(obj, obj.visible);
+        obj.visible = false;
+      }
+      this.skyfallTrail.clear();
+      this.skyfallTrail.mesh.visible = false;
+      this.skyfallFx.clear();
+      this.skyfallFx.worldPoints.visible = false;
+      this.skyfallFx.earthPoints.visible = false;
+      this.skyfallLivePointsVisible = true;
+      this.skyfallCalm = false;
+      this.skyfallReducedFrame = -1;
+      this.skyfallBlendT = 1;
+      this.applySkyfallPost();
+    } else {
+      if (!this.moonfallActive) {
+        for (const [obj, visible] of this.skyfallHidden) obj.visible = visible;
+      }
+      this.skyfallHidden.clear();
+      this.skyfallFx.setPlan(null);
+      this.skyfallFx.worldPoints.visible = false;
+      this.skyfallFx.earthPoints.visible = false;
+      this.resetSkyfallFx();
+    }
+    this.syncSkyfallPoints();
+  }
+
+  setSkyfallLivePointsVisible(visible: boolean): void {
+    this.skyfallLivePointsVisible = visible;
+    this.syncSkyfallPoints();
+  }
+
+  setSkyfallTrails(
+    heads: Float32Array,
+    vels: Float32Array,
+    lengths: Float32Array,
+    widths: Float32Array,
+    heats: Float32Array,
+    alphas: Float32Array,
+    count: number,
+    time: number,
+  ): void {
+    if (!this.skyfallActive || this.moonfallActive) return;
+    this.skyfallTrail.update(heads, vels, lengths, widths, heats, alphas, count, time);
+    this.skyfallTrail.mesh.visible = this.skyfallActive && !this.moonfallActive && Number.isFinite(count) && count > 0;
+  }
+
+  resetSkyfallFx(): void {
+    this.skyfallTrail.clear();
+    this.skyfallTrail.mesh.visible = false;
+    this.skyfallLivePointsVisible = true;
+    this.syncSkyfallPoints();
+    this.skyfallFx.clear();
+    this.skyfallFx.worldPoints.visible = false;
+    this.skyfallFx.earthPoints.visible = false;
+    this.skyfallCalm = false;
+    this.applySkyfallPost();
+    this.resetSkyfallCamera();
+  }
+
+  private syncSkyfallPoints(): void {
+    this.points.visible = !this.moonfallActive && (!this.skyfallActive || this.skyfallLivePointsVisible);
+  }
+
+  setSkyfallFxPlan(plan: SkyfallFxPlan | null): void {
+    this.skyfallFx.setPlan(plan);
+    if (!plan) {
+      this.skyfallFx.worldPoints.visible = false;
+      this.skyfallFx.earthPoints.visible = false;
+    }
+  }
+
+  updateSkyfallFx(simMs: number, animTimeS: number, reduced: boolean): void {
+    if (!this.skyfallActive || this.moonfallActive) return;
+    this.skyfallFx.update(simMs, animTimeS, reduced);
+  }
+
+  setSkyfallCalm(on: boolean): void {
+    this.skyfallCalm = on;
+    this.applySkyfallPost();
+  }
+
+  private applySkyfallPost(): void {
+    if (this.skyfallActive) {
+      this.bloomPass.enabled = !this.skyfallMobile;
+      if (this.skyfallCalm) {
+        this.bloomPass.strength = 0.48;
+        this.bloomPass.radius = 0.5;
+        this.bloomPass.threshold = 0.98;
+        this.renderer.toneMappingExposure = 0.86;
+      } else {
+        this.bloomPass.strength = 0.42;
+        this.bloomPass.radius = 0.5;
+        this.bloomPass.threshold = 0.95;
+        this.renderer.toneMappingExposure = 0.95;
+      }
+    } else {
+      this.bloomPass.enabled = true;
+      this.bloomPass.strength = 0.3;
+      this.bloomPass.radius = 0.42;
+      this.bloomPass.threshold = 1.05;
+      this.renderer.toneMappingExposure = 0.95;
+    }
+  }
+
+  private applySkyfallFov(fov: number): void {
+    if (Math.abs(this.camera.fov - fov) > 1e-4) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  private skyfallKeyPose(
+    limb: boolean,
+    dist: number,
+    thetaDeg: number,
+    drift: number,
+    outPos: THREE.Vector3,
+    outTarget: THREE.Vector3,
+    mobile: boolean,
+  ): number {
+    const sun = this._skySun.copy(this.sunDir);
+    if (sun.lengthSq() < 1e-12) sun.set(0, 0, 1);
+    else sun.normalize();
+    const p = this._skyP.crossVectors(sun, this._skyUp);
+    if (p.lengthSq() < 1e-6) p.crossVectors(sun, this._skyX);
+    p.normalize();
+    const q = this._skyQ.crossVectors(sun, p).normalize();
+    const theta = thetaDeg * SKYFALL_DEG;
+    const ct = Math.cos(theta);
+    const st = Math.sin(theta);
+    const cd = Math.cos(drift);
+    const sd = Math.sin(drift);
+    const dir = this._skyDir
+      .copy(sun)
+      .multiplyScalar(ct)
+      .addScaledVector(p, cd * st)
+      .addScaledVector(q, sd * st)
+      .normalize();
+    outPos.copy(dir).multiplyScalar(dist);
+    if (limb) {
+      const upV = this._skyUpV.copy(this._skyUp).addScaledVector(dir, -dir.y);
+      if (upV.lengthSq() < 1e-6) upV.copy(p);
+      upV.normalize();
+      const angR = Math.asin(Math.min(0.999, 1 / dist));
+      const tangentDist = dist * Math.tan(angR + 4 * SKYFALL_DEG);
+      outTarget.copy(upV).multiplyScalar(tangentDist);
+      return mobile ? 36 : 32;
+    }
+    outTarget.set(0, 0, 0);
+    return mobile ? 45 : 38;
+  }
+
+  private skyfallPoseAt(
+    t: number,
+    outPos: THREE.Vector3,
+    outTarget: THREE.Vector3,
+    mobile: boolean,
+  ): number {
+    const clamped = Math.max(0, Math.min(42, Number.isFinite(t) ? t : 0));
+    const wideD = mobile ? 5.8 : 4.9;
+    const midD = mobile ? 5.5 : 3.8;
+    const limbD = mobile ? 2.5 : 1.85;
+    let i = 0;
+    while (i < SKYFALL_KEYS.length - 2 && clamped > SKYFALL_KEYS[i + 1].t) i++;
+    const a = SKYFALL_KEYS[i];
+    const b = SKYFALL_KEYS[i + 1];
+    const span = b.t - a.t;
+    const raw = span > 1e-6 ? (clamped - a.t) / span : 1;
+    const u = raw * raw * (3 - 2 * raw);
+    const distOf = (k: SkyfallKey): number => (k.kind === 0 ? wideD : k.kind === 1 ? midD : limbD) * k.mul;
+    const fovA = this.skyfallKeyPose(
+      a.kind === 2,
+      distOf(a),
+      a.thetaDeg,
+      a.drift,
+      this._skyPosA,
+      this._skyTargetA,
+      mobile,
+    );
+    const fovB = this.skyfallKeyPose(
+      b.kind === 2,
+      distOf(b),
+      b.thetaDeg,
+      b.drift,
+      this._skyPosB,
+      this._skyTargetB,
+      mobile,
+    );
+    outPos.lerpVectors(this._skyPosA, this._skyPosB, u);
+    outTarget.lerpVectors(this._skyTargetA, this._skyTargetB, u);
+    return fovA + (fovB - fovA) * u;
+  }
+
+  updateSkyfallCamera(camT: number, dt: number, reduced: boolean, reducedFrame: number, immediate = false): void {
+    if (!this.skyfallActive || this.moonfallActive) return;
+    const mobile = this.skyfallMobile;
+    if (reduced) {
+      const frame = Math.max(0, Math.min(2, Math.round(Number.isFinite(reducedFrame) ? reducedFrame : 0)));
+      const frameChanged = frame !== this.skyfallReducedFrame;
+      if (frameChanged) {
+        this.skyfallBlendFromPos.copy(this.camera.position);
+        this.skyfallBlendFromTarget.copy(this.controls.target);
+        this.skyfallBlendFromFov = this.camera.fov;
+        this.skyfallReducedFrame = frame;
+        this.skyfallBlendT = immediate ? 1 : 0;
+      }
+      const frameT = frame === 0 ? 0 : frame === 1 ? 23 : 42;
+      const targetFov = this.skyfallPoseAt(frameT, this._skyPos, this._skyTarget, mobile);
+      let u: number;
+      if (immediate) {
+        u = 1;
+        this.skyfallBlendT = 1;
+      } else {
+        const dtSafe = dt > 0 ? dt : 0;
+        this.skyfallBlendT = Math.min(1, this.skyfallBlendT + dtSafe / 0.25);
+        const b = this.skyfallBlendT;
+        u = b * b * (3 - 2 * b);
+      }
+      this.camera.position.lerpVectors(this.skyfallBlendFromPos, this._skyPos, u);
+      this.controls.target.lerpVectors(this.skyfallBlendFromTarget, this._skyTarget, u);
+      const fov = immediate
+        ? targetFov
+        : this.skyfallBlendFromFov + (targetFov - this.skyfallBlendFromFov) * u;
+      this.applySkyfallFov(fov);
+      return;
+    }
+    if (!immediate && !(dt > 0)) return;
+    const targetFov = this.skyfallPoseAt(camT, this._skyPos, this._skyTarget, mobile);
+    if (immediate) {
+      this.camera.position.copy(this._skyPos);
+      this.controls.target.copy(this._skyTarget);
+      this.applySkyfallFov(targetFov);
+      return;
+    }
+    const k = 1 - Math.exp(-dt * 2.2);
+    this.camera.position.lerp(this._skyPos, k);
+    this.controls.target.lerp(this._skyTarget, k);
+    this.applySkyfallFov(this.camera.fov + (targetFov - this.camera.fov) * k);
+  }
+
+  resetSkyfallCamera(): void {
+    this.applySkyfallFov(38);
+    this.skyfallReducedFrame = -1;
+    this.skyfallBlendT = 1;
   }
 
   setMoonfallMoon(x: number, y: number, z: number, visible: boolean, roche: number): void {
@@ -1924,7 +2255,7 @@ export class OrbitwatchScene {
       this.mfShakeAmp = 0;
       this.mfShakeVec.set(0, 0, 0);
     }
-    if (this.moonfallActive) this.composer.render();
+    if (this.moonfallActive || this.skyfallActive) this.composer.render();
     else this.renderer.render(this.scene, this.camera);
   }
 }

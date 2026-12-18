@@ -74,7 +74,8 @@ export type WorkerRequest =
   | { type: 'details'; index: number; t: number; seq: number }
   | { type: 'visibleNow'; t: number; lat: number; lon: number; seq: number }
   | { type: 'passes'; index: number; t: number; lat: number; lon: number; hours: number; seq: number }
-  | { type: 'satState'; index: number; t: number; seq: number };
+  | { type: 'satState'; index: number; t: number; seq: number }
+  | { type: 'skyfallInit'; t: number; seq: number };
 
 export type WorkerResponse =
   | { type: 'ready'; count: number }
@@ -82,4 +83,5 @@ export type WorkerResponse =
   | { type: 'details'; t: number; seq: number; info: SatInfo; orbit: Float32Array; groundTrack: Float32Array }
   | { type: 'visibleNow'; t: number; seq: number; items: VisibleItem[] }
   | { type: 'passes'; t: number; seq: number; index: number; passes: PassItem[] }
-  | { type: 'satState'; t: number; seq: number; index: number; state: EciState | null };
+  | { type: 'satState'; t: number; seq: number; index: number; state: EciState | null }
+  | { type: 'skyfallInit'; t: number; seq: number; states: Float32Array; valid: Uint8Array };

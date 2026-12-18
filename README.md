@@ -8,13 +8,13 @@
 
 Orbitwatch turns the whole active satellite catalog (≈17,000 objects, propagated with SGP4) into a living Three.js globe. Scrub time forward and backward, filter the swarm, click any satellite to trace its orbit and ground track, and see what is above your horizon right now plus the next passes over your location.
 
-And because a sandbox is more fun with stakes, Orbitwatch is also three toys in one: an **orbital mechanics playground** where you can fly a spacecraft around Earth and the Moon, and **MOONFALL**, a grounded what-if that drops the real Moon onto Earth and shows the physics — and the aftermath — of a giant impact.
+And because a sandbox is more fun with stakes, Orbitwatch is four modes in one: **LIVE** traffic, an **orbital mechanics playground** where you can fly a spacecraft around Earth and the Moon, **MOONFALL**, a grounded what-if that drops the real Moon onto Earth and shows the physics — and the aftermath — of a giant impact, and **SKYFALL**, a hypothetical intervention that brakes every satellite out of orbit.
 
 No backend, no database, no API keys. It is a static site that runs entirely in the browser and fits comfortably on Cloudflare Pages' free tier.
 
 ---
 
-## Three ways to explore
+## Four ways to explore
 
 ### 1. Live orbital traffic
 
@@ -56,6 +56,23 @@ At contact the Moon shatters. Earth's crust breaks into warped Voronoi basalt ra
 
 **What is real, and what is not.** The brake itself is a hypothetical external intervention. The tidal bulge is exaggerated ×10 for visibility (capped at 0.1 Earth radii), and the crust plates, chunks, plume, lava shader and debris disk are a stylised visualisation — not a hydrocode simulation. Earth is *not* destroyed: the impact speed is below escape velocity, so the planet survives and becomes a global magma ocean, as shown. The in-app **What is real** panel states the observed, computed and illustrative parts for every run.
 
+### 4. SKYFALL — the sky falls. Earth stays.
+
+![SKYFALL before the brake: the catalogued satellites around a day/night Earth](screenshots/skyfall-catalog.webp)
+
+SKYFALL starts from the real active catalog (16,966 objects in the current snapshot), with each valid object propagated by SGP4 at this moment, and asks: *what if a hypothetical intervention braked every satellite onto a re-entry trajectory?*
+
+- **Per-object deorbit burn.** Every valid object gets its own retrograde tangential brake targeting an 80 km perigee — from a few m/s for orbits already near the target to ~1.6 km/s for high orbits — and then falls on a two-body Kepler ellipse. LEO satellites re-enter within ~40–50 minutes; the long-period high-orbit tail stretches to ~55 hours.
+- **A 42-second, four-beat visualisation.** Auto pacing compresses the whole fall, including the slow tail, into a cinematic ~42 s run: intact catalog → brake → sky burns with warm re-entry streaks → limb pass → quiet orbit. Drag the globe to take over the camera; **Auto cam** resumes, or switch it off. Pause/play and speeds (1 min/s, 10 min/s, 1 h/s) let you explore; **Reduce motion** (and `prefers-reduced-motion`) replaces streaming trails and camera moves with three clean static frames.
+- **Hero re-entries and markers.** Ten deterministic hero objects (large stations, telescopes, high-orbit satellites and heavy rocket bodies) get illustrative breakup flashes and fragments; survivor markers show computed entry points, not landing forecasts. A timeline and live metrics track tracked/valid SGP4 states, re-entries, estimated surviving debris mass, energy, and the comparison with MOONFALL (~10¹⁶× smaller).
+- **Honest numbers.** Catalog launch mass (~13,000 t) and surviving debris (~960 t) are order-of-magnitude estimates (±2–3×). Re-entry energy is ~1×10¹⁴ J ≈ 100 kt TNT, spread across the upper atmosphere over hours — not one explosion. In the quiet end state the HUD reads **“0 in orbit · Earth still here.”**
+
+![SKYFALL cascade: warm re-entry streaks across a night-side Earth](screenshots/skyfall-cascade.webp)
+
+![SKYFALL quiet orbit: an empty Earth with city lights still on](screenshots/skyfall-quiet.webp)
+
+**What is real, and what is not.** The catalog, SGP4 states, GMST orientation, rotation of the Earth and per-object Kepler trajectories are computed. The brake itself is a hypothetical capability. Collisions, debris cascades, ablation physics and service loss are not modelled; masses, energy and survivors are estimates; hero bursts, fragments and survivor markers are illustrative. Skyfall hides pass predictions while satellites are no longer in stable orbit. The in-app **What is real** panel separates Observed / Computed / Estimated / Illustrative.
+
 ---
 
 ## Quick start
@@ -65,7 +82,7 @@ npm install
 npm run dev          # http://localhost:5173
 npm run build        # typecheck + production bundle in dist/
 npm run preview      # serve dist/ on http://localhost:4173
-npm run check        # assert-based self-check of orbit math, catalog, transforms
+npm run check        # assert-based self-check of orbit math, catalog, transforms, Moonfall/Skyfall
 npm run fetch:sats   # refresh public/data/satellites.json from CelesTrak
 ```
 
@@ -105,18 +122,25 @@ npm run fetch:sats
 ## Architecture
 
 ```
-index.html               HUD markup (panels, time bar, loading overlay, Moonfall panels)
-src/main.ts              app state, UI wiring, main loop, worker I/O, Moonfall UI/audio/camera
-src/scene.ts             Three.js scene: Earth/Moon shaders, satellite points, sandbox and impact FX
-src/worker.ts            Web Worker: json2satrec init, bulk SGP4 positions, details, visible-now, passes
+index.html               HUD markup (panels, time bar, loading overlay, Moonfall and Skyfall panels)
+src/main.ts              app state, UI wiring, main loop, worker I/O, Moonfall UI/audio, Skyfall mode wiring
+src/scene.ts             Three.js scene: Earth/Moon shaders, satellite points, sandbox/impact FX, Skyfall trails/FX/camera
+src/worker.ts            Web Worker: json2satrec init, bulk SGP4 positions, details, visible-now, passes, skyfallInit
 src/moonfall/sim.ts      real lunar state, 45°-entry transfer solve, tides, Roche limits, impact site
+src/skyfall/sim.ts       deterministic brake-to-80 km re-entry scenario: masses, entry events, energy, survivors
+src/skyfall/orbit.ts     targeted retrograde brake, two-body helpers, GMST/ECEF, horizon footprint
+src/skyfall/mass.ts      launch-mass estimates by name/category (±2–3×)
+src/skyfall/hero.ts      deterministic hero/fragment selection and survivor marker sampling
+src/skyfall/trailLayer.ts GPU instanced re-entry trail ribbons (HDR shader, desktop/mobile caps)
+src/skyfall/fxLayer.ts   pooled hero burst/fragment sprites and Earth-local survivor markers
+src/skyfall/controller.ts Skyfall clock/state machine, timeline/metrics, Auto cam, reduced motion
 src/sandbox/physics.ts   Kepler propagation, J2 secular rates, burns, conics, SOI patching
 src/sandbox/challenges.ts six missions, evaluation and personal-best helpers
 src/lib/orbitMath.ts     coordinate conventions, sun direction helper, formatting
 src/lib/shareState.ts    URL state encode/decode for shareable views
 src/lib/categories.ts    name-based category heuristic + palette
 src/types.ts             shared message/catalog types
-scripts/                 catalog fetch + assert-based self-check (210 assertions)
+scripts/                 catalog fetch + assert-based self-check (246 assertions)
 public/textures/         low-res fallback Earth/Moon maps; textures/hd/ has the 4K desktop set
 public/data/             catalog snapshot (generated)
 screenshots/             demo captures for this README
@@ -128,6 +152,7 @@ Coordinate conventions (covered by `npm run check`):
 - The Earth group is rotated by `rotation.y = GMST`; ground markers use `latLonToEarthLocal`, matching `SphereGeometry` equirectangular UVs. `eciToGeodetic` → lat/lon round-trips with the sub-point.
 - Sun direction comes from `satellite.sunPos(jday)`; the Earth shader mixes day/night textures around the terminator.
 - Moonfall uses DE440 GM values, IUGG mean Earth radius (6,371.0088 km) and true-of-date Moon state, so the fall and impact site follow the real sky at the moment you press Brake.
+- Skyfall starts from SGP4 ECI states at the current epoch, then propagates each braked object with two-body Kepler motion in ECI; entry latitude/longitude rotates the state to ECEF with GMST. Its trail vertices stay in the same ECI scene frame as LIVE.
 
 Why a snapshot and a worker: no runtime calls to third-party APIs (CelesTrak, NASA, etc.), predictable cost, and 17k SGP4 propagations stay off the main thread. Positions are refreshed ~10×/s; details, passes and visible-now are computed on demand.
 
@@ -135,14 +160,15 @@ Why a snapshot and a worker: no runtime calls to third-party APIs (CelesTrak, NA
 
 - SGP4 is fitted to each element set; accuracy drifts over days after the snapshot epoch — refresh the snapshot for best accuracy.
 - The globe treats Earth as a sphere (WGS84 geodetic vs geocentric latitude differs ~0.2° max) — fine for a visual tracker, not for antenna pointing.
-- **Over me** lists all catalogued objects above the horizon, including high-altitude navigation/GEO satellites — not only visually bright passes.
+- **Over me** lists all catalogued objects above the horizon, including high-altitude navigation/GEO satellites — not only visually bright passes. It is hidden in SKYFALL, where objects are no longer in stable orbit.
 - SGP4 outliers (corrupt elements) are hidden beyond 10 Earth radii.
-- Sandbox uses simplified two-body patched-conic physics; Moonfall is a deterministic two-body scenario with illustrative visuals, not a validated impact model.
+- Sandbox uses simplified two-body patched-conic physics; Moonfall and Skyfall are deterministic two-body scenarios with illustrative visuals, not validated impact or ablation models. Skyfall's targeted brake is hypothetical, and its mass/energy/survivor figures are order-of-magnitude estimates; collisions, debris cascades and service loss are not simulated.
 - No accounts; observer location stays in your browser.
 
 ## Roadmap
 
 - **Sandbox / Moonfall next:** multi-node maneuver queue, finite-burn ascent, selectable Moonfall scenarios (grazing impact, flyby) and a performance pass on low-end GPUs/mobile.
+- **Skyfall follow-ups:** natural-decay / thrusters-off variant and camera tracking of hero breakups (currently fixed limb beat).
 - 2D fallback list, constellation groups (Starlink shells), timezone-aware pass export.
 
 ## Attribution & licenses
@@ -153,6 +179,7 @@ Why a snapshot and a worker: no runtime calls to third-party APIs (CelesTrak, NA
 - HD desktop texture set (`public/textures/hd/`): NASA Blue Marble and NASA SVS LROC lunar map (public domain), Solar System Scope night/clouds/specular/normal maps (CC BY 4.0), derived NASA LOLA lunar normal map. Full sources, modifications and license notices are in [CREDITS.md](public/CREDITS.md) and `public/textures/hd/MANIFEST.json`. Orbitwatch is not affiliated with or endorsed by NASA or Solar System Scope.
 - Lunar ephemeris: [astronomy-engine](https://github.com/cosinekitty/astronomy) (MIT), Brown lunar theory.
 - 3D engine: [three.js](https://threejs.org) (MIT). Build: Vite (MIT), TypeScript (Apache-2.0).
+- Skyfall visuals are procedural (no new third-party textures or audio); launch-mass estimates are order-of-magnitude figures from public spacecraft specifications, not an official catalog.
 - Code in this repository: MIT.
 
-*Screenshots in this README were captured from the live site on 2026-12-16.*
+*LIVE, Sandbox and Moonfall screenshots were captured from the live site on 2026-12-16; Skyfall screenshots are from the production build on 2026-12-18.*

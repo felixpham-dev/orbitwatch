@@ -170,6 +170,33 @@ function satState(index: number, t: number): EciState | null {
   };
 }
 
+function skyfallInit(t: number): { states: Float32Array; valid: Uint8Array } {
+  const date = new Date(t);
+  const n = satrecs.length;
+  const states = new Float32Array(n * 6);
+  const valid = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const pv = propagateSafe(satrecs[i], date);
+    if (!pv || !pv.position || !pv.velocity) continue;
+    const p = pv.position;
+    const v = pv.velocity;
+    if (!(Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z)
+      && Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z))) continue;
+    const r = Math.hypot(p.x, p.y, p.z);
+    // HEO/MMS reach >10 Earth radii; reject only implausible radii here.
+    if (!(r > EARTH_RADIUS_KM * 0.9 && r < 1_000_000)) continue;
+    const o = i * 6;
+    states[o] = p.x;
+    states[o + 1] = p.y;
+    states[o + 2] = p.z;
+    states[o + 3] = v.x;
+    states[o + 4] = v.y;
+    states[o + 5] = v.z;
+    valid[i] = 1;
+  }
+  return { states, valid };
+}
+
 interface OpenPass {
   riseT: number;
   riseAz: number;
@@ -283,6 +310,11 @@ ctx.onmessage = (ev) => {
     }
     case 'satState': {
       ctx.postMessage({ type: 'satState', t: msg.t, seq: msg.seq, index: msg.index, state: satState(msg.index, msg.t) });
+      break;
+    }
+    case 'skyfallInit': {
+      const { states, valid } = skyfallInit(msg.t);
+      ctx.postMessage({ type: 'skyfallInit', t: msg.t, seq: msg.seq, states, valid }, [states.buffer, valid.buffer]);
       break;
     }
   }
