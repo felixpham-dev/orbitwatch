@@ -19,7 +19,9 @@ import {
   latLonToEciDir,
   moonAngularDiameterDeg,
   pickMoonfallPovObserver,
+  pickMoonfallPovTerrain,
   type MoonfallPovObserver,
+  type MoonfallPovTerrain,
 } from './moonfall/pov.ts';
 import { SkyfallController } from './skyfall/controller.ts';
 import { DEG, compass16, eciToScene, formatDuration, sunEciDirection } from './lib/orbitMath.ts';
@@ -348,6 +350,7 @@ let mfSoundOn = true;
 let mfReducedCamPhase = '';
 let mfPov = false;
 let mfPovObserver: MoonfallPovObserver | null = null;
+let mfPovTerrain: MoonfallPovTerrain | null = null;
 let mfPovDir: [number, number, number] = [1, 0, 0];
 let mfPovContactKey = '';
 const MF_FX_IMPACT_S = 7;
@@ -1826,11 +1829,12 @@ function mfUpdateUi(): void {
   mfPovReal.hidden = !mfPov;
   if (mfPov && mfPovObserver) {
     const where = fmtLatLon(mfPovObserver.latDeg, mfPovObserver.lonDeg);
+    const terrainLabel = mfPovTerrain ? ` · ${mfPovTerrain.kind} horizon` : '';
     if (mfFxTime >= 0) {
       const contactWhere = mfPovObserver.snapped
         ? `nearest land ${Math.round(mfPovObserver.offsetKm).toLocaleString('en-US')} km from impact`
         : 'at the impact point (ground zero)';
-      mfPovInfo.textContent = `Ground POV · ${where} · ${contactWhere} — contact; the feed ends here.`;
+      mfPovInfo.textContent = `Ground POV · ${where} · ${contactWhere}${terrainLabel} — contact; the feed ends here.`;
     } else {
       const [mx, my, mz] = eciToScene(st.r.x, st.r.y, st.r.z);
       const dx = mx - mfPovDir[0];
@@ -1845,7 +1849,7 @@ function mfUpdateUi(): void {
         : 'at the impact point (ground zero)';
       const size = diam >= 60 ? `${diam.toFixed(0)}° across` : `${diam.toFixed(1)}° across`;
       const horizon = elev + diam / 2 < 0 ? ' · below horizon' : '';
-      mfPovInfo.textContent = `Ground POV · ${where} · ${posLabel} · Moon ${size} at ${Math.round(distKm).toLocaleString('en-US')} km${horizon}`;
+      mfPovInfo.textContent = `Ground POV · ${where} · ${posLabel}${terrainLabel} · Moon ${size} at ${Math.round(distKm).toLocaleString('en-US')} km${horizon}`;
     }
   }
 }
@@ -2065,9 +2069,11 @@ function updateMoonfall(dt: number): void {
 function mfComputeMfPov(): void {
   if (!mfScenario) {
     mfPovObserver = null;
+    mfPovTerrain = null;
     return;
   }
   mfPovObserver = pickMoonfallPovObserver(mfScenario.impactLatDeg, mfScenario.impactLonDeg);
+  mfPovTerrain = pickMoonfallPovTerrain(mfPovObserver.latDeg, mfPovObserver.lonDeg);
   const eci = latLonToEciDir(mfPovObserver.latDeg, mfPovObserver.lonDeg, gastRad(mfScenario.impactMs));
   const p = eciToScene(eci.x * R_EARTH_KM, eci.y * R_EARTH_KM, eci.z * R_EARTH_KM);
   const len = Math.hypot(p[0], p[1], p[2]) || 1;
@@ -2091,7 +2097,7 @@ function mfResetScenario(): void {
   scene.resetMoonfallFx();
   scene.controls.maxDistance = 400;
   scene.focusOnOrigin();
-  scene.setMoonfallPov(mfPov, mfPovDir, -1);
+  scene.setMoonfallPov(mfPov, mfPovDir, -1, mfPovTerrain?.code ?? 0, mfPovTerrain?.seed ?? 0);
   mfSyncPovOverlay();
   mfUpdateUi();
 }
@@ -2264,7 +2270,7 @@ function bindEvents(): void {
   mfPovBtn.addEventListener('click', () => {
     if (mode !== 'moonfall' || !mfScenario) return;
     mfPov = !mfPov;
-    scene.setMoonfallPov(mfPov, mfPovDir, mfFxTime);
+    scene.setMoonfallPov(mfPov, mfPovDir, mfFxTime, mfPovTerrain?.code ?? 0, mfPovTerrain?.seed ?? 0);
     mfSyncPovOverlay();
     mfUpdateUi();
   });

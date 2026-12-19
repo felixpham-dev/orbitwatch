@@ -18,7 +18,7 @@ No backend, no database, no API keys. It is a static site that runs entirely in 
 
 ### 1. Live orbital traffic
 
-- **3D Earth** — day/night shader with city lights, ocean sun glint, drifting clouds, atmosphere halo, procedural starfield and restrained bloom. Desktop loads a 4K HD texture set; phones fall back to a lightweight 2K set.
+- **3D Earth** — day/night shader with city lights, ocean sun glint, drifting clouds, atmosphere halo, procedural starfield and restrained bloom. Desktop loads a 4K HD Earth texture set; phones use a lightweight 2K Earth set. The Moon uses a 4K color + 2K normal map on all devices and upgrades lazily to 8K color + 4K normal (plus a tiled procedural close-up detail tile) on desktop when Moonfall opens.
 - **17k satellites** — positions propagated in a Web Worker with `satellite.js` (SGP4) from an OMM/GP snapshot; colour-coded by category (**Stations, Starlink, OneWeb, Navigation, Weather, Science, Other**) with filter chips — including **None** to hide every satellite and just look at Earth.
 - **Time machine** — play/pause, speeds from 1× to 1 day/s, jump back to *Now*.
 - **Inspect anything** — click a point (or search / pick a row) for live altitude, speed, sub-point, period, apogee/perigee, the real ECI orbit trace and ground track.
@@ -47,7 +47,7 @@ MOONFALL starts from the **real current lunar state** (Brown lunar theory via `a
 - **Physics first.** Perigee is solved numerically for 45° incidence from local vertical. Contact happens at ~9.88 km/s Earth-centred (~9.5 km/s ground-relative), 8,108 km from Earth's centre. Equilibrium tide uses the body response h₂H (h₂ = 0.61): ~0.22 m today, growing to ~23 km at contact.
 - **Tidal stress, not instant shattering.** Following the giant-impact picture, the Moon stays coherent to contact: tidal locking orients its near side toward Earth, while it stretches into a teardrop with glowing tidal cracks. The fluid Roche limit (18,400 km) is shown as an idealised reference; the rigid-body idealisation (~9,500 km) is reached only moments before impact.
 - **A living HUD.** Live distance, speed, impact site, tide h₂H, fluid Roche state, timeline, cinematic auto camera (drag to take over; **Auto cam** resumes), smooth ~22 s auto pacing, and pause/resume through the entire fall *and* aftermath. An impact rumble is synthesised in Web Audio on the brake click (respects `prefers-reduced-motion`).
-- **Ground POV.** Toggle **Ground POV** to switch from orbit view to a fixed observer on land at ground level — placed at the computed impact point when it is on land, otherwise snapped to the nearest 1° land cell from Natural Earth (never user-selectable). The Moon is drawn at true angular size and spherical shape against a true-day/night sky with a generic dark horizon; POV Auto pacing slows the final approach so the Moon grows from ~0.5° to filling the sky, with slight tidal cracks visible. At contact the feed whites out into an ember sky with a contact plate; switch back to **Orbit view** for the re-entry/aftermath camera. Copy states the assumptions: horizon/sky/flash are stylised, Earth's rotation during the ~5-day fall is not shown, at sea the vantage is the nearest land rather than ground zero, and an observer at the impact point would not survive contact.
+- **Ground POV.** Toggle **Ground POV** to switch from orbit view to a fixed observer on land at ground level — placed at the computed impact point when it is on land, otherwise snapped to the nearest 1° land cell from Natural Earth (never user-selectable). A stylised procedural biome horizon (mountain ridge, plains, or a generic city skyline) is chosen deterministically from the observer coordinates, with matching foreground ground texture; the camera keeps the horizon in frame while the Moon is small, then pans up as it looms. The Moon is drawn at true angular size and spherical shape against a true-day/night sky, with normal-map relief, a crisp airless terminator, and a tiled procedural regolith/crater detail layer that stays sharp as the camera closes to a few km altitude (desktop upgrades to NASA's 8K LROC color and 4K LOLA-derived normal maps on entering Moonfall). POV Auto pacing slows the final approach so the Moon grows from ~0.5° to filling the sky, with slight tidal cracks visible. At contact the feed whites out into an ember sky with a contact plate; switch back to **Orbit view** for the re-entry/aftermath camera. Copy states the assumptions: horizon/terrain, close-up surface detail, sky and flash are stylised; the horizon is generic rather than the real place; Earth's rotation during the ~5-day fall is not shown; at sea the vantage is the nearest land rather than ground zero; and an observer at the impact point would not survive contact.
 
 At contact the Moon shatters. Earth's crust breaks into warped Voronoi basalt rafts over a blackbody-graded magma ocean with thin glowing rifts and an impact melt pool, while steam clouds and a warm atmosphere pulse and decay. Twenty-six thousand molten ejecta particles die on atmospheric return, irregular smoke and vapour puffs drift off, 96 matte rock and Moon chunks follow ballistic arcs that can never tunnel the crust, and a 9,000-streak Keplerian debris disk shears out around the planet.
 
@@ -125,10 +125,10 @@ npm run fetch:sats
 ```
 index.html               HUD markup (panels, time bar, loading overlay, Moonfall and Skyfall panels)
 src/main.ts              app state, UI wiring, main loop, worker I/O, Moonfall UI/audio, Skyfall mode wiring
-src/scene.ts             Three.js scene: Earth/Moon shaders, satellite points, sandbox/impact FX, Skyfall trails/FX/camera
+src/scene.ts             Three.js scene: Earth/Moon shaders, POV biome terrain, satellite points, sandbox/impact FX, Skyfall trails/FX/camera
 src/worker.ts            Web Worker: json2satrec init, bulk SGP4 positions, details, visible-now, passes, skyfallInit
 src/moonfall/sim.ts      real lunar state, 45°-entry transfer solve, tides, Roche limits, impact site
-src/moonfall/pov.ts      fixed ground-POV land vantage + Moon angular size helpers
+src/moonfall/pov.ts      fixed ground-POV land vantage, Moon angular size, deterministic terrain-biome picker
 src/moonfall/landMask.ts 1° land/water bitmask rasterised from Natural Earth 1:50m land (public domain)
 src/skyfall/sim.ts       deterministic brake-to-80 km re-entry scenario: masses, entry events, energy, survivors
 src/skyfall/orbit.ts     targeted retrograde brake, two-body helpers, GMST/ECEF, horizon footprint
@@ -143,8 +143,8 @@ src/lib/orbitMath.ts     coordinate conventions, sun direction helper, formattin
 src/lib/shareState.ts    URL state encode/decode for shareable views
 src/lib/categories.ts    name-based category heuristic + palette
 src/types.ts             shared message/catalog types
-scripts/                 catalog fetch + assert-based self-check (251 assertions)
-public/textures/         low-res fallback Earth/Moon maps; textures/hd/ has the 4K desktop set
+scripts/                 catalog fetch + assert-based self-check (254 assertions)
+public/textures/         low-res fallback Earth maps; hd/ has the 4K Earth set and 4K/8K Moon color, normal and detail tiles
 public/data/             catalog snapshot (generated)
 screenshots/             demo captures for this README
 ```
@@ -156,7 +156,7 @@ Coordinate conventions (covered by `npm run check`):
 - Sun direction comes from `satellite.sunPos(jday)`; the Earth shader mixes day/night textures around the terminator.
 - Moonfall uses DE440 GM values, IUGG mean Earth radius (6,371.0088 km) and true-of-date Moon state, so the fall and impact site follow the real sky at the moment you press Brake.
 - Skyfall starts from SGP4 ECI states at the current epoch, then propagates each braked object with two-body Kepler motion in ECI; entry latitude/longitude rotates the state to ECEF with GMST. Its trail vertices stay in the same ECI scene frame as LIVE.
-- Moonfall's ground POV places the observer at the computed contact point in the real-Earth frame (or the nearest 1° Natural Earth land cell) and fixes the local horizon to that contact-time orientation; the ~5-day fall's Earth rotation is intentionally not animated in POV. The Moon's view direction/size come from the real two-body state, shown without the orbit view's illustrative ×10 tidal stretch.
+- Moonfall's ground POV places the observer at the computed contact point in the real-Earth frame (or the nearest 1° Natural Earth land cell) and fixes the local horizon to that contact-time orientation; the ~5-day fall's Earth rotation is intentionally not animated in POV. The Moon's view direction/size come from the real two-body state, shown without the orbit view's illustrative ×10 tidal stretch. The biome horizon (`plain` / `mountain` / `city`) is a deterministic function of the observer coordinates, not real land cover, elevation or skyline.
 
 Why a snapshot and a worker: no runtime calls to third-party APIs (CelesTrak, NASA, etc.), predictable cost, and 17k SGP4 propagations stay off the main thread. Positions are refreshed ~10×/s; details, passes and visible-now are computed on demand.
 
@@ -166,7 +166,7 @@ Why a snapshot and a worker: no runtime calls to third-party APIs (CelesTrak, NA
 - The globe treats Earth as a sphere (WGS84 geodetic vs geocentric latitude differs ~0.2° max) — fine for a visual tracker, not for antenna pointing.
 - **Over me** lists all catalogued objects above the horizon, including high-altitude navigation/GEO satellites — not only visually bright passes. It is hidden in SKYFALL, where objects are no longer in stable orbit.
 - SGP4 outliers (corrupt elements) are hidden beyond 10 Earth radii.
-- Sandbox uses simplified two-body patched-conic physics; Moonfall and Skyfall are deterministic two-body scenarios with illustrative visuals, not validated impact or ablation models. Skyfall's targeted brake is hypothetical, and its mass/energy/survivor figures are order-of-magnitude estimates; collisions, debris cascades and service loss are not simulated. Moonfall's ground POV is a fixed-observer illustration: the ground flash/ember sky and tidal cracks are stylised, the horizon is generic, and its Auto pacing is slowed near contact for readability.
+- Sandbox uses simplified two-body patched-conic physics; Moonfall and Skyfall are deterministic two-body scenarios with illustrative visuals, not validated impact or ablation models. Skyfall's targeted brake is hypothetical, and its mass/energy/survivor figures are order-of-magnitude estimates; collisions, debris cascades and service loss are not simulated. Moonfall's ground POV is a fixed-observer illustration: the biome horizon and ground texture, close-up procedural regolith/crater detail, ground flash/ember sky and tidal cracks are stylised; the horizon is not the real place, and its Auto pacing is slowed near contact for readability.
 - No accounts; observer location stays in your browser.
 
 ## Roadmap
@@ -179,10 +179,10 @@ Why a snapshot and a worker: no runtime calls to third-party APIs (CelesTrak, NA
 
 - Orbit propagation: [satellite.js](https://github.com/shashwatak/satellite-js) (MIT).
 - Catalog: CelesTrak GP data (OMM JSON) — credit CelesTrak; snapshot committed for offline/free static hosting.
-- Earth and Moon base textures: NASA imagery via [three.js](https://threejs.org) r187 examples (public domain / three.js repository).
-- HD desktop texture set (`public/textures/hd/`): NASA Blue Marble and NASA SVS LROC lunar map (public domain), Solar System Scope night/clouds/specular/normal maps (CC BY 4.0), derived NASA LOLA lunar normal map. Full sources, modifications and license notices are in [CREDITS.md](public/CREDITS.md) and `public/textures/hd/MANIFEST.json`. Orbitwatch is not affiliated with or endorsed by NASA or Solar System Scope.
+- Earth base textures: NASA imagery via [three.js](https://threejs.org) r187 examples (public domain / three.js repository).
+- HD texture set (`public/textures/hd/`): NASA Blue Marble Earth map, NASA SVS LROC Moon color (4K and lazy 8K) and derived NASA LOLA lunar normal maps (2K and lazy 4K) (public domain), Solar System Scope Earth night/clouds/specular/normal maps (CC BY 4.0), and original procedural Moon close-up detail tiles generated for OrbitWatch. Full sources, modifications and license notices are in [CREDITS.md](public/CREDITS.md) and `public/textures/hd/MANIFEST.json`. Orbitwatch is not affiliated with or endorsed by NASA or Solar System Scope.
 - Lunar ephemeris: [astronomy-engine](https://github.com/cosinekitty/astronomy) (MIT), Brown lunar theory.
-- Ground-POV land mask: [Natural Earth](https://www.naturalearthdata.com/) 1:50m land polygons (public domain), rasterised offline to a 1° bitmask; used only to keep the fixed vantage on land.
+- Ground-POV land mask: [Natural Earth](https://www.naturalearthdata.com/) 1:50m land polygons (public domain), rasterised offline to a 1° bitmask; used only to keep the fixed vantage on land. The POV horizon biome and close-up regolith/crater detail tile are procedural OrbitWatch artwork, not Earth/Moon survey data.
 - 3D engine: [three.js](https://threejs.org) (MIT). Build: Vite (MIT), TypeScript (Apache-2.0).
 - Skyfall visuals are procedural (no new third-party textures or audio); launch-mass estimates are order-of-magnitude figures from public spacecraft specifications, not an official catalog.
 - Code in this repository: MIT.

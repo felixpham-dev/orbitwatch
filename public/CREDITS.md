@@ -53,6 +53,34 @@ OrbitWatch includes an optional HD planetary texture set under `public/textures/
 - **License:** Public domain (NASA LOLA source data, U.S. Government work); the derived normal map is provided under the same terms.
 - **Modifications:** Resampled the 5760×2880 LOLA 16 pixels-per-degree DEM to 4096×2048; computed spherical finite-difference normals with 2× vertical exaggeration and a polar slope clamp; downsampled the resulting normal map to 2048×1024; encoded as tangent-space RGB WebP (quality 90).
 
+### `moon_color_8192.webp`
+- **Title:** CGI Moon Kit — LROC WAC color map, with poles, 8K (`lroc_color_poles_8k.tif`)
+- **Creator:** NASA's Scientific Visualization Studio (visualizer: Ernie Wright); LROC WAC data from the Lunar Reconnaissance Orbiter Camera (LROC) team. Credit requested by NASA SVS: "NASA's Scientific Visualization Studio."
+- **Source:** https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004700/a004720/lroc_color_poles_8k.tif (gallery page: https://svs.gsfc.nasa.gov/4720)
+- **License:** Public domain (NASA; U.S. Government work; not copyrighted)
+- **Modifications:** Converted from 8-bit sRGB TIFF to WebP (quality 86) at the native 8192×4096 resolution; no resize. Loaded lazily on desktop when Moonfall is opened so the live tracker payload is unchanged.
+
+### `moon_normal_4096.webp`
+- **Title:** CGI Moon Kit — derived LOLA lunar normal map, 4K (`moon_normal_4096.webp`)
+- **Creator:** Derived for OrbitWatch from the NASA SVS LOLA DEM (`ldem_16.tif`); source elevation data from the Lunar Reconnaissance Orbiter Laser Altimeter (LOLA) team. This is a derived product, not an original NASA product.
+- **Source:** https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004700/a004720/ldem_16.tif (gallery page: https://svs.gsfc.nasa.gov/4720)
+- **License:** Public domain (NASA LOLA source data, U.S. Government work); the derived normal map is provided under the same terms.
+- **Modifications:** Resampled the 5760×2880 LOLA 16 pixels-per-degree DEM to 4096×2048; computed spherical finite-difference normals with 2× vertical exaggeration and a polar slope clamp; encoded as tangent-space RGB WebP (quality 90).
+
+### `moon_detail_normal_2048.webp`
+- **Title:** Procedural lunar regolith detail normal map (`moon_detail_normal_2048.webp`)
+- **Creator:** Generated for OrbitWatch (seeded periodic FFT terrain + stamped craters); no third-party source data.
+- **Source:** Procedural, bundled with OrbitWatch.
+- **License:** Original work generated for OrbitWatch.
+- **Modifications:** 2048×2048 tileable tangent-space normal map computed from periodic height-field gradients; WebP (quality 90). Loaded lazily on Moonfall for the close-up ground POV.
+
+### `moon_detail_albedo_2048.webp`
+- **Title:** Procedural lunar regolith detail albedo tile (`moon_detail_albedo_2048.webp`)
+- **Creator:** Generated for OrbitWatch from the same seeded height/crater field as the detail normal map; no third-party source data.
+- **Source:** Procedural, bundled with OrbitWatch.
+- **License:** Original work generated for OrbitWatch.
+- **Modifications:** 2048×2048 tileable grayscale albedo detail, WebP (quality 84). Loaded lazily on Moonfall for the close-up ground POV.
+
 ## Moonfall Ground-POV Land Mask
 
 `src/moonfall/landMask.ts` embeds a 1° land/water bitmask (360 columns × 180 rows) rasterised offline from Natural Earth 1:50m land polygons. It is used only to snap the fixed Moonfall ground-POV vantage to the nearest land cell (and to keep land-impact points exact); it is not a survey boundary.
@@ -82,7 +110,7 @@ The Solar System Scope textures (`earth_night_4096.webp`, `earth_clouds_4096.web
 
 ## Not Included
 
-- No requested HD texture target is missing: all seven files listed above are present in `public/textures/hd/`.
+- No requested HD texture target is missing: all eleven files listed above are present in `public/textures/hd/`.
 - Direct downloads from `eoimages.gsfc.nasa.gov` timed out from the build environment. The Blue Marble topography-and-bathymetry source was recovered from the Internet Archive Wayback Machine snapshot of the official NASA file; a separate NASA Black Marble 2016 original was not downloaded.
 - `earth_night_4096.webp` therefore uses the Solar System Scope night map (CC BY 4.0) rather than NASA's Black Marble 2016, as the brief permits.
 - The Solar System Scope 8K day map (`8k_earth_daymap.jpg`) was downloaded for evaluation but is not shipped; `earth_day_4096.webp` uses NASA Blue Marble Next Generation with Topography and Bathymetry.

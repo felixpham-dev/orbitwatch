@@ -65,6 +65,7 @@ import {
   latLonToEciDir,
   moonAngularDiameterDeg,
   pickMoonfallPovObserver,
+  pickMoonfallPovTerrain,
 } from '../src/moonfall/pov.ts';
 import { estimateSatMassKg } from '../src/skyfall/mass.ts';
 import {
@@ -646,6 +647,25 @@ ok(snap.sats.length > 5_000, `catalog has satellites (${snap.sats.length})`);
     Number.isNaN(moonAngularDiameterDeg(Number.NaN)) && Number.isNaN(moonAngularDiameterDeg(-1)),
     'POV Moon angular diameter monotonic in distance with 180° contact cap',
   );
+  {
+    const terrA = pickMoonfallPovTerrain(24.4738, 13.0456);
+    const terrB = pickMoonfallPovTerrain(24.4738, 13.0456);
+    const kindByCode = ['plain', 'mountain', 'city'];
+    ok(
+      JSON.stringify(terrA) === JSON.stringify(terrB) &&
+      (terrA.code === 0 || terrA.code === 1 || terrA.code === 2) &&
+      terrA.kind === kindByCode[terrA.code] && Number.isFinite(terrA.seed),
+      `POV terrain picker deterministic from observer coords (${terrA.kind}, seed ${terrA.seed.toFixed(2)})`,
+    );
+    const kinds = new Set();
+    for (let lat = -75; lat <= 75; lat += 7) {
+      for (let lon = -180; lon < 180; lon += 11) kinds.add(pickMoonfallPovTerrain(lat, lon).kind);
+    }
+    ok(kinds.size === 3, `POV terrain picker reaches all three biomes (${[...kinds].join(', ')})`);
+    let threw = false;
+    try { pickMoonfallPovTerrain(91, 0); } catch { threw = true; }
+    ok(threw, 'POV terrain picker rejects out-of-range latitude');
+  }
 }
 
 // 12. Skyfall (hypothetical brake-to-80km reentry): synthetic fixture, deterministic scenario math

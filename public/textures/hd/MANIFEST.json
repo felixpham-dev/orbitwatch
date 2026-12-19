@@ -68,5 +68,45 @@
     "license": "Public domain (NASA LOLA source data; derived work provided under the same terms)",
     "credit": "Derived for OrbitWatch from NASA's Scientific Visualization Studio CGI Moon Kit (SVS 4720, https://svs.gsfc.nasa.gov/4720) LOLA DEM; LRO LOLA instrument team",
     "modified": "Derived normal map: LOLA 16 ppd DEM (5760x2880) resampled to 4096x2048; spherical finite-difference normals with 2x vertical exaggeration and pole slope clamp; downsampled to 2048x1024; RGB tangent-space WebP quality 90. Not an original NASA product."
+  },
+  {
+    "file": "moon_color_8192.webp",
+    "width": 8192,
+    "height": 4096,
+    "bytes": 4685298,
+    "sourceUrl": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004700/a004720/lroc_color_poles_8k.tif",
+    "license": "Public domain (NASA work; not copyrighted; credit requested by NASA SVS)",
+    "credit": "NASA's Scientific Visualization Studio - CGI Moon Kit (SVS 4720, https://svs.gsfc.nasa.gov/4720); LROC WAC color mosaic from the LRO LROC team",
+    "modified": "8-bit sRGB TIFF converted to WebP quality 86 at native 8192x4096; no resize. Lazy-loaded on desktop for Moonfall ground POV."
+  },
+  {
+    "file": "moon_normal_4096.webp",
+    "width": 4096,
+    "height": 2048,
+    "bytes": 584110,
+    "sourceUrl": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004700/a004720/ldem_16.tif",
+    "license": "Public domain (NASA LOLA source data; derived work provided under the same terms)",
+    "credit": "Derived for OrbitWatch from NASA's Scientific Visualization Studio CGI Moon Kit (SVS 4720, https://svs.gsfc.nasa.gov/4720) LOLA DEM; LRO LOLA instrument team",
+    "modified": "Derived normal map: LOLA 16 ppd DEM (5760x2880) resampled to 4096x2048; spherical finite-difference normals with 2x vertical exaggeration and polar slope clamp; RGB tangent-space WebP quality 90. Not an original NASA product."
+  },
+  {
+    "file": "moon_detail_normal_2048.webp",
+    "width": 2048,
+    "height": 2048,
+    "bytes": 2777986,
+    "sourceUrl": "procedural (generated for OrbitWatch)",
+    "license": "Original work generated for OrbitWatch; no third-party source data",
+    "credit": "OrbitWatch procedural lunar regolith detail tile (seeded periodic FFT terrain + stamped craters)",
+    "modified": "Generated 2048x2048 tileable tangent-space normal map from periodic height-field gradients; WebP quality 90. Loaded lazily on Moonfall for close-up ground POV."
+  },
+  {
+    "file": "moon_detail_albedo_2048.webp",
+    "width": 2048,
+    "height": 2048,
+    "bytes": 917142,
+    "sourceUrl": "procedural (generated for OrbitWatch)",
+    "license": "Original work generated for OrbitWatch; no third-party source data",
+    "credit": "OrbitWatch procedural lunar regolith detail tile (seeded periodic FFT terrain + stamped craters)",
+    "modified": "Generated 2048x2048 tileable grayscale albedo detail from the same height/crater field; WebP quality 84. Loaded lazily on Moonfall for close-up ground POV."
   }
 ]

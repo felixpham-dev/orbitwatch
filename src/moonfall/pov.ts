@@ -111,6 +111,31 @@ export function pickMoonfallPovObserver(impactLatDeg: number, impactLonDeg: numb
   };
 }
 
+export type MoonfallPovTerrainKind = 'plain' | 'mountain' | 'city';
+
+export interface MoonfallPovTerrain {
+  kind: MoonfallPovTerrainKind;
+  /** 0 plain, 1 mountain, 2 city — matches the POV shader uniform. */
+  code: 0 | 1 | 2;
+  seed: number;
+}
+
+/**
+ * Stylised procedural horizon biome for the fixed observer. Deterministic from the observer's
+ * coordinates only (not real land cover/elevation/skyline); never user-selectable.
+ */
+export function pickMoonfallPovTerrain(latDeg: number, lonDeg: number): MoonfallPovTerrain {
+  if (!Number.isFinite(latDeg) || !Number.isFinite(lonDeg) || latDeg < -90 || latDeg > 90) {
+    throw new RangeError('invalid observer coordinates for Moonfall POV terrain');
+  }
+  const lon = normalizeLon(lonDeg);
+  const raw = Math.sin(latDeg * 12.9898 + lon * 78.233) * 43758.5453;
+  const f = raw - Math.floor(raw);
+  const code: 0 | 1 | 2 = f < 1 / 3 ? 0 : f < 2 / 3 ? 1 : 2;
+  const kind = (['plain', 'mountain', 'city'] as const)[code];
+  return { kind, code, seed: ((Math.floor(f * 1000) % 97) + 24) / 13 };
+}
+
 /** Apparent Moon diameter (deg) seen from `distKm` to the Moon's centre; 180° at/inside contact. */
 export function moonAngularDiameterDeg(distKm: number): number {
   if (!Number.isFinite(distKm) || distKm <= 0) return Number.NaN;

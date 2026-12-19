@@ -287,12 +287,22 @@ const MOON_VERT = /* glsl */ `
   uniform float uStretch;
   varying vec3 vNormalW;
   varying vec3 vNormalL;
+  varying vec3 vTangentW;
+  varying vec3 vBitangentW;
   varying vec3 vPos;
   varying vec2 vUv;
   void main() {
     vec3 p = position;
     vec3 ax = normalize(uTidalAxis);
     vec3 nrm = normalize(normal);
+    // Tangent frame from the undeformed lat-long sphere (u+ = east, v+ = north).
+    vec3 sphereN = normalize(position);
+    vec3 tL = vec3(sphereN.z, 0.0, -sphereN.x);
+    float tl = length(tL);
+    tL = tl > 1e-4 ? tL / tl : vec3(1.0, 0.0, 0.0);
+    vec3 bL = normalize(cross(sphereN, tL));
+    vTangentW = normalize(mat3(modelMatrix) * tL);
+    vBitangentW = normalize(mat3(modelMatrix) * bL);
     float along = dot(p, ax);
     float s = uStretch;
     // Teardrop toward Earth (+x local): stretch the near side more than the far side, compress across.
@@ -312,19 +322,50 @@ const MOON_VERT = /* glsl */ `
 
 const MOON_FRAG = /* glsl */ `
   uniform sampler2D uMoonMap;
+  uniform sampler2D uMoonNormal;
+  uniform sampler2D uMoonDetailNormal;
+  uniform sampler2D uMoonDetailAlbedo;
   uniform vec3 uSunDir;
   uniform float uRoche;
+  uniform float uNormalStrength;
+  uniform float uDetail;
+  uniform float uDetailNear;
+  uniform float uDetailScale;
   varying vec3 vNormalW;
   varying vec3 vNormalL;
+  varying vec3 vTangentW;
+  varying vec3 vBitangentW;
   varying vec3 vPos;
   varying vec2 vUv;
   ${GLSL_NOISE}
   void main() {
     vec3 N = normalize(vNormalW);
-    float d = dot(N, normalize(uSunDir));
-    float lit = smoothstep(-0.08, 0.45, d);
-    float shade = 0.04 + 1.02 * lit;
+    vec3 mapN = texture2D(uMoonNormal, vUv).xyz * 2.0 - 1.0;
+    mapN.xy *= uNormalStrength;
     vec3 base = texture2D(uMoonMap, vUv).rgb;
+    if (uDetail > 0.001) {
+      // Tiled procedural regolith/crater detail: stays crisp as the camera closes to a few tens of km altitude.
+      vec2 duv = vec2(vUv.x * 2.0, vUv.y) * uDetailScale;
+      vec3 dn = texture2D(uMoonDetailNormal, duv).xyz * 2.0 - 1.0;
+      mapN.xy += dn.xy * 0.85 * uDetail;
+      float da = texture2D(uMoonDetailAlbedo, duv).r;
+      base *= 1.0 + (da - 0.78) * 0.95 * uDetail;
+      base = max(base, vec3(0.0));
+    }
+    if (uDetailNear > 0.001) {
+      // Finer octave for the last few seconds (observer only a few km above the surface).
+      vec2 duv2 = vec2(vUv.x * 2.0, vUv.y) * (uDetailScale * 3.2) + vec2(0.37, 0.81);
+      vec3 dn2 = texture2D(uMoonDetailNormal, duv2).xyz * 2.0 - 1.0;
+      mapN.xy += dn2.xy * 0.80 * uDetailNear;
+      float da2 = texture2D(uMoonDetailAlbedo, duv2).r;
+      base *= 1.0 + (da2 - 0.78) * 0.92 * uDetailNear;
+      base = max(base, vec3(0.0));
+    }
+    vec3 Np = normalize(vTangentW * mapN.x + vBitangentW * mapN.y + N * mapN.z);
+    float d = dot(Np, normalize(uSunDir));
+    // Airless regolith: crisp terminator with grazing-angle falloff.
+    float lit = smoothstep(-0.025, 0.06, d);
+    float shade = 0.025 + 1.08 * pow(max(d, 0.0), 0.88) * lit;
     vec3 col = base * shade;
     if (uRoche > 0.001) {
       vec3 dir = normalize(vPos);
@@ -359,7 +400,22 @@ const POV_SKY_FRAG = /* glsl */ `
   uniform vec3 uUp;
   uniform vec3 uSunDir;
   uniform float uImpactFx;
+  uniform float uTerrain;
+  uniform float uTerrainSeed;
   varying vec3 vWorldPos;
+  ${GLSL_NOISE}
+  float tHash(float n) {
+    return fract(sin(n * 127.1 + uTerrainSeed * 31.7) * 43758.5453123);
+  }
+  float tNoise(vec2 q, float freq, float seed) {
+    return vnoise(vec3(q * freq + vec2(seed * 1.71, seed * 2.63), seed));
+  }
+  float ridgeLite(vec2 q, float freq, float seed) {
+    float n1 = tNoise(q, freq, seed);
+    float n2 = tNoise(q, freq * 2.17, seed + 4.3);
+    float r = 1.0 - abs(2.0 * (n1 * 0.65 + n2 * 0.35) - 1.0);
+    return r * r;
+  }
   void main() {
     vec3 d = normalize(vWorldPos - cameraPosition);
     vec3 up = normalize(uUp);
@@ -387,6 +443,130 @@ const POV_SKY_FRAG = /* glsl */ `
     float below = smoothstep(0.004, -0.06, alt);
     vec3 belowCol = mix(vec3(0.006, 0.007, 0.010), vec3(0.032, 0.037, 0.045), day);
     col = mix(col, belowCol, below);
+
+    // Stylised procedural biome on the horizon (generic, derived from observer coordinates; not real geography).
+    if (alt < 0.22) {
+      vec3 e1 = normalize(cross(up, abs(up.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+      vec3 e2 = cross(up, e1);
+      vec3 hd = d - up * alt;
+      float hl = length(hd);
+      vec2 q = hl > 1e-5 ? vec2(dot(hd, e1), dot(hd, e2)) / hl : vec2(1.0, 0.0);
+      vec2 sunQ = vec2(dot(sun, e1), dot(sun, e2));
+      float sql = length(sunQ);
+      sunQ = sql > 1e-4 ? sunQ / sql : vec2(1.0, 0.0);
+      float sunSide = dot(q, sunQ);
+      float sideLit = clamp(0.5 + 0.5 * sunSide, 0.0, 1.0);
+      float az01 = atan(q.y, q.x) * 0.15915494 + 0.5;
+      vec3 hazeCol = mix(nightHor, dayHor, day) * 0.88;
+
+      if (uTerrain < 0.5) {
+        // Plains: low rolling fields with a sparse distant tree line.
+        float hn = 0.55 * tNoise(q, 4.0, 1.3) + 0.30 * tNoise(q, 11.0, 4.7) + 0.15 * tNoise(q, 27.0, 9.1);
+        float hp = 0.004 + 0.017 * hn;
+        float cell = floor(az01 * 150.0);
+        float cf = fract(az01 * 150.0);
+        float treeRand = tHash(cell * 1.37 + 2.0);
+        float tree = step(0.74, treeRand) * pow(max(1.0 - abs(cf - 0.5) * 2.0, 0.0), 1.8);
+        hp += tree * (0.004 + 0.011 * tHash(cell * 2.91 + 5.0));
+        float mask = 1.0 - smoothstep(hp - 0.0015, hp + 0.0015, alt);
+        if (mask > 0.001) {
+          float top = clamp(alt / max(hp, 1e-4), 0.0, 1.0);
+          vec3 dayC = vec3(0.040, 0.058, 0.028) * (0.85 + 0.30 * tNoise(q, 7.0, 3.2));
+          vec3 c = mix(vec3(0.0025, 0.0038, 0.0075), dayC, day);
+          c *= 0.82 + 0.32 * sideLit * (0.35 + 0.65 * day);
+          c = mix(hazeCol, c, 0.45 + 0.55 * top);
+          c += vec3(0.30, 0.13, 0.045) * tw * (0.10 + 0.30 * top) * (0.35 + 0.65 * sideLit);
+          c += vec3(0.008, 0.013, 0.022) * (1.0 - day) * smoothstep(0.7, 1.0, top) * 0.7;
+          col = mix(col, c, mask);
+        }
+      } else if (uTerrain < 1.5) {
+        // Mountains: three ridgelines fading into the horizon haze.
+        float hFar = 0.016 + 0.092 * ridgeLite(q, 1.7, 2.1) + 0.012 * ridgeLite(q, 5.8, 8.3);
+        float hMid = 0.010 + 0.068 * ridgeLite(q, 3.1, 5.7) + 0.010 * ridgeLite(q, 8.3, 2.4);
+        float hNear = 0.005 + 0.042 * ridgeLite(q, 5.4, 9.2) + 0.008 * ridgeLite(q, 14.0, 3.6);
+        float mFar = 1.0 - smoothstep(hFar - 0.002, hFar + 0.002, alt);
+        if (mFar > 0.001) {
+          float top = clamp(alt / hFar, 0.0, 1.0);
+          float stri = 0.86 + 0.28 * vnoise(vec3(q * 11.0, alt * 70.0 + 2.7));
+          vec3 dayC = vec3(0.060, 0.082, 0.115) * (0.72 + 0.45 * sideLit) * stri;
+          vec3 c = mix(vec3(0.0045, 0.0075, 0.016), dayC, day);
+          c = mix(hazeCol, c, 0.58 + 0.22 * top);
+          c += vec3(0.30, 0.13, 0.045) * tw * 0.22 * (0.4 + 0.6 * sideLit) * (0.5 + 0.5 * top);
+          c += vec3(0.006, 0.010, 0.020) * (1.0 - day) * (0.25 + 0.65 * smoothstep(0.45, 1.0, top));
+          col = mix(col, c, mFar);
+        }
+        float mMid = 1.0 - smoothstep(hMid - 0.002, hMid + 0.002, alt);
+        if (mMid > 0.001) {
+          float top = clamp(alt / hMid, 0.0, 1.0);
+          float stri = 0.84 + 0.32 * vnoise(vec3(q * 15.0, alt * 80.0 + 6.1));
+          vec3 dayC = vec3(0.040, 0.055, 0.078) * (0.68 + 0.50 * sideLit) * stri;
+          vec3 c = mix(vec3(0.0030, 0.0050, 0.011), dayC, day);
+          c = mix(hazeCol, c, 0.42 + 0.24 * top);
+          c += vec3(0.30, 0.13, 0.045) * tw * 0.16 * (0.4 + 0.6 * sideLit) * (0.5 + 0.5 * top);
+          c += vec3(0.008, 0.013, 0.025) * (1.0 - day) * (0.18 + 0.55 * smoothstep(0.45, 1.0, top));
+          col = mix(col, c, mMid);
+        }
+        float mNear = 1.0 - smoothstep(hNear - 0.0015, hNear + 0.0015, alt);
+        if (mNear > 0.001) {
+          float top = clamp(alt / hNear, 0.0, 1.0);
+          float stri = 0.84 + 0.32 * vnoise(vec3(q * 21.0, alt * 90.0 + 9.3));
+          vec3 dayC = vec3(0.026, 0.034, 0.044) * (0.72 + 0.48 * sideLit) * stri;
+          vec3 c = mix(vec3(0.0018, 0.0030, 0.0065), dayC, day);
+          c = mix(hazeCol, c, 0.30 + 0.24 * top);
+          c += vec3(0.30, 0.13, 0.045) * tw * 0.12 * (0.4 + 0.6 * sideLit) * (0.5 + 0.5 * top);
+          c += vec3(0.009, 0.014, 0.026) * (1.0 - day) * (0.10 + 0.45 * smoothstep(0.45, 1.0, top));
+          col = mix(col, c, mNear);
+        }
+      } else {
+        // City: generic skyline blocks with warm/cool lit windows at night.
+        float N = 120.0;
+        float cx = az01 * N;
+        float id = floor(cx);
+        float f = fract(cx) - 0.5;
+        float hCell = tHash(id * 3.17 + 11.0);
+        float tall = step(0.80, hCell);
+        float H = 0.009 + 0.024 * pow(hCell, 1.5) + tall * 0.055 * (0.35 + 0.65 * tHash(id * 5.31 + 4.0));
+        float w = 0.22 + 0.17 * tHash(id * 7.13 + 2.0);
+        float af = abs(f);
+        float bodyX = 1.0 - smoothstep(w - 0.015, w + 0.015, af);
+        float crown = step(0.52, tHash(id * 9.7 + 3.0)) * (1.0 - smoothstep(w * 0.52 - 0.01, w * 0.52 + 0.01, af));
+        float topB = H + crown * H * 0.18;
+        float ant = tall * step(0.55, tHash(id * 13.1 + 6.0)) * (1.0 - smoothstep(0.012, 0.02, af)) * 0.012;
+        float top = topB + ant;
+        if (bodyX > 0.001 && alt < top + 0.002) {
+          float mask = bodyX * (1.0 - smoothstep(top - 0.0015, top + 0.0015, alt));
+          if (mask > 0.001) {
+            float topN = clamp(alt / max(top, 1e-4), 0.0, 1.0);
+            float face = 0.80 + 0.20 * smoothstep(-w, w, f);
+            vec3 dayC = vec3(0.050, 0.062, 0.082) * (0.65 + 0.45 * sideLit) * face;
+            vec3 nightC = vec3(0.0030, 0.0040, 0.0065) * (0.8 + 0.3 * sideLit);
+            vec3 c = mix(nightC, dayC, day);
+            c = mix(hazeCol, c, 0.30 + 0.30 * topN);
+            c += vec3(0.30, 0.13, 0.045) * tw * 0.16 * (0.4 + 0.6 * topN);
+            // Window grid inside the facade (3 columns, ~0.0045 rad floors).
+            float u = (f / w) * 0.5 + 0.5;
+            float colU = u * 3.0;
+            float colId = floor(colU);
+            float cfu = fract(colU);
+            float winX = smoothstep(0.15, 0.30, cfu) * smoothstep(0.85, 0.70, cfu);
+            float ry = alt / 0.0045;
+            float rowId = floor(ry);
+            float cfv = fract(ry);
+            float winY = smoothstep(0.16, 0.32, cfv) * smoothstep(0.84, 0.68, cfv);
+            float winMask = winX * winY * smoothstep(0.0015, 0.004, alt) * (1.0 - smoothstep(top - 0.0035, top - 0.001, alt));
+            float rnd = tHash(id * 37.1 + colId * 7.3 + rowId * 19.7 + 5.0);
+            float lit = step(0.60, rnd);
+            float cool = step(0.84, tHash(id * 17.7 + colId * 3.1 + rowId * 8.3 + 2.0));
+            vec3 winCol = mix(vec3(1.0, 0.68, 0.34), vec3(0.66, 0.82, 1.0), cool);
+            float nightAmt = clamp((1.0 - day) + tw * 0.20, 0.0, 1.0);
+            c = mix(c, dayC * 0.55, winMask * 0.45 * day);
+            c += winCol * (winMask * lit) * (1.55 * nightAmt);
+            col = mix(col, c, mask);
+          }
+        }
+      }
+    }
+
     if (uImpactFx >= 0.0) {
       float t = uImpactFx;
       float hot = exp(-t * 0.11) * (0.62 + 0.38 * exp(-t * 1.1));
@@ -403,7 +583,9 @@ const POV_SKY_FRAG = /* glsl */ `
 
 const POV_GROUND_VERT = /* glsl */ `
   varying vec3 vWorldPos;
+  varying vec3 vLocalPos;
   void main() {
+    vLocalPos = position;
     vec4 wp = modelMatrix * vec4(position, 1.0);
     vWorldPos = wp.xyz;
     gl_Position = projectionMatrix * viewMatrix * wp;
@@ -414,7 +596,17 @@ const POV_GROUND_FRAG = /* glsl */ `
   uniform vec3 uUp;
   uniform vec3 uSunDir;
   uniform float uImpactFx;
+  uniform float uTerrain;
+  uniform float uTerrainSeed;
   varying vec3 vWorldPos;
+  varying vec3 vLocalPos;
+  ${GLSL_NOISE}
+  float gHash(float n) {
+    return fract(sin(n * 91.7 + uTerrainSeed * 17.3) * 43758.5453123);
+  }
+  float gNoise(vec2 w, float freq, float seed) {
+    return vnoise(vec3(w * freq + vec2(seed * 1.37, seed * 2.29), seed));
+  }
   void main() {
     vec3 dir = normalize(vWorldPos - cameraPosition);
     vec3 up = normalize(uUp);
@@ -424,10 +616,59 @@ const POV_GROUND_FRAG = /* glsl */ `
     float day = smoothstep(-0.14, 0.12, sunAlt);
     float tw = exp(-pow(sunAlt / 0.13, 2.0));
     float nearHorizon = exp(-abs(alt) * 16.0);
-    vec3 base = mix(vec3(0.007, 0.008, 0.011), vec3(0.036, 0.042, 0.052), day);
-    vec3 haze = mix(vec3(0.012, 0.018, 0.032), vec3(0.20, 0.26, 0.35), day);
-    vec3 col = mix(base, haze, nearHorizon * 0.65);
-    col += vec3(1.0, 0.34, 0.09) * tw * nearHorizon * 0.35;
+    // Ground-plane local metres from the observer's nadir (scene unit = Earth radius).
+    vec2 gw = vLocalPos.xz * 6371008.8;
+    float distM = length(gw);
+    float nearFade = exp(-distM / 900.0);
+    float fineFade = exp(-distM / 140.0);
+    float sunUp = max(sunAlt, 0.0);
+    float surfLight = 0.55 + 0.65 * sunUp;
+    vec3 col;
+    if (uTerrain < 0.5) {
+      // Plains: grass/dry-field patches with close-up blades/grain.
+      float patchN = gNoise(gw, 0.004, 1.4);
+      float mid = gNoise(gw, 0.035, 4.2);
+      float fine = gNoise(gw, 0.55, 7.8);
+      float micro = gNoise(gw, 4.2, 9.5);
+      float var = (patchN - 0.5) * 0.55 + (mid - 0.5) * 0.32 * (0.35 + 0.65 * nearFade)
+                + (fine - 0.5) * 0.20 * fineFade + (micro - 0.5) * 0.12 * fineFade * exp(-distM / 55.0);
+      vec3 dayC = mix(vec3(0.074, 0.080, 0.037), vec3(0.031, 0.058, 0.025), smoothstep(0.35, 0.68, patchN));
+      dayC *= 0.86 + 0.34 * var;
+      vec3 nightC = vec3(0.0044, 0.0060, 0.0092) * (0.72 + 0.52 * patchN + 0.18 * var);
+      col = mix(nightC, dayC * surfLight, day);
+      col *= mix(vec3(1.0), vec3(1.12, 0.86, 0.68), tw * 0.45);
+    } else if (uTerrain < 1.5) {
+      // Mountains: rocky ground with strata and grit.
+      float strata = gNoise(gw, 0.012, 2.3);
+      float rock = gNoise(gw, 0.12, 5.5);
+      float grit = gNoise(gw, 1.2, 8.1);
+      float var = (strata - 0.5) * 0.65 + (rock - 0.5) * 0.48 * (0.35 + 0.65 * nearFade)
+                + (grit - 0.5) * 0.28 * fineFade;
+      vec3 dayC = mix(vec3(0.042, 0.041, 0.039), vec3(0.086, 0.076, 0.064), smoothstep(0.3, 0.72, strata + var * 0.5));
+      dayC *= 0.86 + 0.30 * var;
+      vec3 nightC = vec3(0.0039, 0.0045, 0.0064) * (0.78 + 0.45 * strata + 0.16 * var);
+      col = mix(nightC, dayC * surfLight, day);
+      col *= mix(vec3(1.0), vec3(1.08, 0.90, 0.76), tw * 0.4);
+    } else {
+      // City: paved slabs/asphalt with street-light pools after dark.
+      vec2 tile = gw / 1.8;
+      vec2 tf = abs(fract(tile) - 0.5);
+      float seam = smoothstep(0.455, 0.495, max(tf.x, tf.y)) * exp(-distM / 130.0);
+      float asph = gNoise(gw, 0.7, 3.1);
+      float fine = gNoise(gw, 5.0, 6.4);
+      vec3 dayC = vec3(0.025, 0.028, 0.035) * (0.78 + 0.42 * asph + 0.20 * (fine - 0.5) * fineFade);
+      dayC = mix(dayC, dayC * 0.52, seam * 0.7);
+      vec3 nightC = vec3(0.0052, 0.0058, 0.0078) * (0.8 + 0.4 * asph);
+      col = mix(nightC, dayC * surfLight, day);
+      // Broad sodium-lit haze on the pavement after dark (no repeating lamp grid).
+      float glowN = gNoise(gw, 0.018, 11.0);
+      col += vec3(1.0, 0.56, 0.24) * smoothstep(0.42, 0.86, glowN) * (1.0 - day) * 0.016;
+      col = mix(col, col * 1.35 + vec3(0.006, 0.006, 0.007) * day, seam * 0.35);
+      col *= mix(vec3(1.0), vec3(1.06, 0.94, 0.86), tw * 0.35);
+    }
+    vec3 haze = mix(vec3(0.010, 0.016, 0.030), vec3(0.24, 0.30, 0.38), day);
+    col = mix(col, haze, nearHorizon * 0.58);
+    col += vec3(1.0, 0.34, 0.09) * tw * nearHorizon * 0.24;
     if (uImpactFx >= 0.0) {
       float t = uImpactFx;
       float hot = exp(-t * 0.11) * (0.62 + 0.38 * exp(-t * 1.1));
@@ -814,6 +1055,8 @@ export class OrbitwatchScene {
   private readonly skyfallTrail: SkyfallTrailLayer;
   private readonly skyfallFx: SkyfallFxLayer;
   private readonly coarsePointer: boolean;
+  private readonly assetBase: string;
+  private moonHdState = 0;
   private skyfallMobile: boolean;
   private readonly bloomPass: UnrealBloomPass;
   private skyfallCalm = false;
@@ -857,6 +1100,8 @@ export class OrbitwatchScene {
   private readonly povUp = new THREE.Vector3(0, 1, 0);
   private readonly povLookQuat = new THREE.Quaternion();
   private readonly _povF = new THREE.Vector3();
+  private readonly _povMoonDir = new THREE.Vector3();
+  private readonly _povPrevHoriz = new THREE.Vector3(1, 0, 0);
   private readonly _povRight = new THREE.Vector3();
   private readonly _povPrevRight = new THREE.Vector3(1, 0, 0);
   private readonly _povCamUp = new THREE.Vector3();
@@ -875,6 +1120,7 @@ export class OrbitwatchScene {
     this.count = opts.count;
     const coarsePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
     this.coarsePointer = coarsePointer;
+    this.assetBase = opts.assetBase;
     this.skyfallMobile = coarsePointer || window.innerWidth <= 860;
     this.renderer = new THREE.WebGLRenderer({ canvas: opts.canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, coarsePointer ? 1.5 : 2));
@@ -922,7 +1168,14 @@ export class OrbitwatchScene {
     });
 
     // --- Earth + clouds + atmosphere ---
-    const moonMap = useHd ? loadTex('hd/moon_color_4096.webp', true, anisoHd) : loadTex('moon_1024.jpg', true);
+    // Base Moon pair is 4K color + 2K normal on all devices; desktop upgrades to 8K + 4K when Moonfall opens.
+    const moonMap = loadTex('hd/moon_color_4096.webp', true, anisoHd);
+    const moonNormalMap = loadTex('hd/moon_normal_2048.webp', false, anisoHd);
+    // 1x1 placeholders until the lazy close-up detail tile arrives with Moonfall.
+    const flatDetailNormal = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1);
+    flatDetailNormal.needsUpdate = true;
+    const flatDetailAlbedo = new THREE.DataTexture(new Uint8Array([200, 200, 200, 255]), 1, 1);
+    flatDetailAlbedo.needsUpdate = true;
     this.scene.add(this.earthGroup);
     this.earthMat = new THREE.ShaderMaterial({
       vertexShader: EARTH_VERT,
@@ -981,6 +1234,13 @@ export class OrbitwatchScene {
       uniforms: {
         uSunDir: { value: this.sunDir },
         uMoonMap: { value: moonMap },
+        uMoonNormal: { value: moonNormalMap },
+        uMoonDetailNormal: { value: flatDetailNormal },
+        uMoonDetailAlbedo: { value: flatDetailAlbedo },
+        uNormalStrength: { value: 0.95 },
+        uDetail: { value: 0 },
+        uDetailNear: { value: 0 },
+        uDetailScale: { value: 64 },
         uRoche: { value: 0 },
         uTidalAxis: { value: new THREE.Vector3(1, 0, 0) },
         uStretch: { value: 0 },
@@ -1315,6 +1575,8 @@ export class OrbitwatchScene {
         uUp: { value: new THREE.Vector3(0, 1, 0) },
         uSunDir: { value: this.sunDir },
         uImpactFx: { value: -1 },
+        uTerrain: { value: 0 },
+        uTerrainSeed: { value: 0 },
       },
       side: THREE.BackSide,
       depthTest: false,
@@ -1330,6 +1592,8 @@ export class OrbitwatchScene {
         uUp: { value: new THREE.Vector3(0, 1, 0) },
         uSunDir: { value: this.sunDir },
         uImpactFx: { value: -1 },
+        uTerrain: { value: 0 },
+        uTerrainSeed: { value: 0 },
       },
     });
     const povGroundGeo = new THREE.CircleGeometry(POV_GROUND_RADIUS, 96);
@@ -1342,6 +1606,7 @@ export class OrbitwatchScene {
       : new THREE.SphereGeometry(0.7, 160, 104);
     this.povMoonMat = this.moonMat.clone();
     this.povMoonMat.uniforms.uStretch.value = 0;
+    this.povMoonMat.uniforms.uNormalStrength.value = 1.0;
     this.povMoon = new THREE.Mesh(povMoonGeo, this.povMoonMat);
     this.povMoon.scale.setScalar(MOON_TRUE_SCALE);
     this.povMoon.visible = false;
@@ -1534,9 +1799,46 @@ export class OrbitwatchScene {
     }
   }
 
+  // Desktop-only 8K color + 4K normal upgrade plus the tiled close-up detail tile, fetched when Moonfall opens.
+  private ensureMoonHd(): void {
+    if (this.moonHdState !== 0) return;
+    this.moonHdState = 1;
+    const aniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    const load = (file: string, srgb: boolean, wrap: THREE.Wrapping, apply: (tex: THREE.Texture) => void): void => {
+      const tex = new THREE.TextureLoader().load(`${this.assetBase}textures/hd/${file}`, (ready) => {
+        ready.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+        ready.anisotropy = aniso;
+        ready.wrapS = wrap;
+        ready.wrapT = wrap;
+        ready.needsUpdate = true;
+        apply(ready);
+      });
+      tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    };
+    const swap = (uniform: string, tex: THREE.Texture, disposeOld: boolean): void => {
+      let previous: THREE.Texture | null = null;
+      for (const mat of [this.moonMat, this.povMoonMat]) {
+        const old = mat.uniforms[uniform].value as THREE.Texture;
+        if (old === tex) continue;
+        mat.uniforms[uniform].value = tex;
+        previous ??= old;
+      }
+      if (disposeOld && previous) previous.dispose();
+    };
+    load('moon_detail_normal_2048.webp', false, THREE.RepeatWrapping, (tex) =>
+      swap('uMoonDetailNormal', tex, false));
+    load('moon_detail_albedo_2048.webp', false, THREE.RepeatWrapping, (tex) =>
+      swap('uMoonDetailAlbedo', tex, false));
+    if (this.coarsePointer || this.renderer.capabilities.maxTextureSize < 8192) return;
+    load('moon_color_8192.webp', true, THREE.ClampToEdgeWrapping, (tex) => swap('uMoonMap', tex, true));
+    load('moon_normal_4096.webp', false, THREE.ClampToEdgeWrapping, (tex) =>
+      swap('uMoonNormal', tex, true));
+  }
+
   setMoonfallActive(on: boolean): void {
     // Moonfall owns the shared composer and accent visuals; drop Skyfall state first (no Moonfall side effects).
     if (on && this.skyfallActive) this.setSkyfallActive(false);
+    if (on) this.ensureMoonHd();
     this.moonfallActive = on;
     this.moonfallPov = false;
     this.povMoon.visible = false;
@@ -1845,10 +2147,20 @@ export class OrbitwatchScene {
   }
 
   /** Toggle the ground-level POV scene; the observer sits on the land vantage at `observerDir` (unit). */
-  setMoonfallPov(on: boolean, observerDir?: [number, number, number], fxTime = -1): void {
+  setMoonfallPov(
+    on: boolean,
+    observerDir?: [number, number, number],
+    fxTime = -1,
+    terrainCode = 0,
+    terrainSeed = 0,
+  ): void {
     this.moonfallPov = on;
     this.controls.enabled = !on;
     this.povGround.visible = on;
+    this.povSkyMat.uniforms.uTerrain.value = terrainCode;
+    this.povSkyMat.uniforms.uTerrainSeed.value = terrainSeed;
+    this.povGroundMat.uniforms.uTerrain.value = terrainCode;
+    this.povGroundMat.uniforms.uTerrainSeed.value = terrainSeed;
     if (!on) {
       this.povMoon.visible = false;
       return;
@@ -1863,6 +2175,9 @@ export class OrbitwatchScene {
     this._povPrevRight.set(this.povUp.z, 0, -this.povUp.x);
     if (this._povPrevRight.lengthSq() < 1e-6) this._povPrevRight.set(1, 0, 0);
     this._povPrevRight.normalize();
+    this._povPrevHoriz.crossVectors(this.povUp, this._povPrevRight);
+    if (this._povPrevHoriz.lengthSq() < 1e-6) this._povPrevHoriz.set(1, 0, 0);
+    this._povPrevHoriz.normalize();
     this.povSkyMat.uniforms.uImpactFx.value = fxTime;
     this.povGroundMat.uniforms.uImpactFx.value = fxTime;
     this.povMoon.visible = this.moonfallActive && this.povMoon.position.lengthSq() > 0;
@@ -2445,9 +2760,30 @@ export class OrbitwatchScene {
     const cam = this.povCamera;
     cam.position.copy(this.povUp);
     if (this.povMoon.visible) {
-      this._povF.copy(this.povMoon.position).sub(cam.position);
-      if (this._povF.lengthSq() > 1e-12) {
-        this._povF.normalize();
+      const moonRadius = 0.7 * MOON_TRUE_SCALE;
+      const moonDist = cam.position.distanceTo(this.povMoon.position);
+      const moonDiamDeg = moonDist > 1e-4
+        ? (2 * Math.asin(Math.min(1, moonRadius / moonDist)) * 180) / Math.PI
+        : 180;
+      this.povMoonMat.uniforms.uDetail.value = THREE.MathUtils.smoothstep(moonDiamDeg, 5, 22);
+      this.povMoonMat.uniforms.uDetailNear.value = THREE.MathUtils.smoothstep(moonDiamDeg, 118, 152);
+      this._povMoonDir.copy(this.povMoon.position).sub(cam.position);
+      if (this._povMoonDir.lengthSq() > 1e-12) {
+        this._povMoonDir.normalize();
+        // Keep the horizon in frame with the small Moon above it, then pan up to centre the looming Moon.
+        const sinE = THREE.MathUtils.clamp(this._povMoonDir.dot(this.povUp), -1, 1);
+        const elev = Math.asin(sinE);
+        const cosE = Math.sqrt(Math.max(0, 1 - sinE * sinE));
+        if (cosE > 1e-4) {
+          this._povPrevHoriz.copy(this._povMoonDir).addScaledVector(this.povUp, -sinE).multiplyScalar(1 / cosE);
+          this._povPrevHoriz.normalize();
+        }
+        const blend = THREE.MathUtils.smoothstep(moonDiamDeg, 6, 22);
+        const earlyPitch = 19 * (Math.PI / 180);
+        let centerElev = Math.min(elev, earlyPitch);
+        centerElev += (elev - centerElev) * blend;
+        this._povF.copy(this._povPrevHoriz).multiplyScalar(Math.cos(centerElev))
+          .addScaledVector(this.povUp, Math.sin(centerElev)).normalize();
         this._povRight.crossVectors(this._povF, this.povUp);
         if (this._povRight.lengthSq() < 1e-10) {
           this._povRight.copy(this._povPrevRight).addScaledVector(this._povF, -this._povPrevRight.dot(this._povF));
